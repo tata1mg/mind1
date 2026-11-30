@@ -1,5 +1,79 @@
 # Changelog
 
+## Unreleased
+
+One repository can be deployed under several names, and manifests are validated before
+anything is indexed.
+
+### One repository, several deployments
+
+A repository deployed more than once from one image can declare each run as a node:
+
+```yaml
+deployments:
+  - name: orders_api
+    default: true
+    aliases: [orders]
+  - name: orders_client
+```
+
+Each name becomes a node callers resolve to. The code is indexed once and shared, not
+copied per deployment. `aliases` are matched and never become nodes. Exactly one
+deployment must be marked `default: true`, which is where an edge goes when nothing in the
+caller names a deployment in particular; this is declared rather than inferred from the
+repository name, because a repository is not always deployed under its own name.
+
+An edge lands on one deployment, not all of them. The caller's host wins, then a config
+key of its own that names one, then the default.
+
+### Config addresses resolved by a shared port
+
+A config value of the form `localhost:<port>` was resolved by matching the port against
+every service's listen port, and the first claimant alphabetically won. Where several
+services declare the same port, that produced confident edges to the wrong service, and it
+outranked the config key name, which usually said plainly which service was meant. A port
+claimed by more than one codebase is now no evidence at all, and the key name is used.
+
+Placeholder addresses are also recognised and skipped: an unsubstituted `{{ template }}`,
+a bare `dummy` or `changeme`, prose where a host belongs.
+
+### Manifests are validated before indexing
+
+```bash
+mind1 check path/to/repo        # one repository
+mind1 check ~/repos --all       # every repository under a directory
+```
+
+Reports every problem it finds and indexes nothing. Exits non-zero on an error, so a
+service repository can gate its own CI on it.
+
+`index` and `index-all` run the same pass before indexing anything and stop without writing
+if it fails.
+
+**Breaking:** `index-all` is otherwise tolerant, and a repository that fails to index does
+not end the sweep. A manifest error now does. A manifest changes how the graph is
+assembled rather than just what goes into it, so continuing produces a wrong graph with
+nothing to say so. If your sweep has been tolerating a broken manifest without your
+knowing, it will now stop. `--skip-manifest-check` restores the old behaviour.
+
+Separately, `index-all` used to abort entirely on an unparseable manifest, before any
+repository was indexed, because rulebooks were collected ahead of the resilient loop. That
+repository is now recorded as failed and the sweep continues.
+
+### Measured
+
+- A fleet of 11 repositories re-resolves to the same 45578 edges, confirming no change for
+  repositories that declare no deployments.
+- On one private fleet, 5 of 28 declared ports were claimed by more than one service, one
+  of them by eight.
+
+### Known limits
+
+- Every deployment owns every interface in the repository, so `list_interfaces` reports all
+  of them for each. Narrowing routes per deployment is not built.
+- Outbound calls are shared between deployments for the same reason: one codebase, one set
+  of call sites.
+
 ## 0.4.0
 
 fleetlens is now mind1, and an index can be told to forget a repository.

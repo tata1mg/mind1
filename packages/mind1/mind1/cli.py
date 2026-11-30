@@ -3,6 +3,7 @@
     mind1 doctor     [repo]                                      # check the setup
     mind1 index      <repo>  [--db DB] [--slug NAME] [-l LANG]   # one repo
     mind1 index-all  <dir>   [--db DB] [-l LANG]                 # a folder of service repos
+    mind1 check      <repo> | <dir> --all                        # validate manifests, index nothing
     mind1 serve              [--db DB] [--http]                  # run the MCP server (stdio, or HTTP for a team)
     mind1 pin create --as ALIAS [--reason R]                     # freeze the served index as a named snapshot
     mind1 pin list | extend ALIAS --days N | delete ALIAS        # manage snapshots (also: mind1 unpin ALIAS)
@@ -19,6 +20,7 @@ import sys
 import time
 from pathlib import Path
 
+from .check import check_repo, check_tree, preflight
 from .export import render as render_graph
 from .indexing import index_all, index_repo
 from .resolve import resolve
@@ -248,6 +250,8 @@ def _cmd_index(args) -> int:
     if not repo.is_dir():
         print(f"mind1 index: not a directory: {repo}", file=sys.stderr)
         return 2
+    if not args.skip_manifest_check and not preflight([repo], sys.stderr):
+        return 1
     llm = None
     if args.fill_gaps:
         built = _build_llm(args, "mind1 index", need_embed=False)
@@ -310,6 +314,13 @@ def _cmd_index_all(args) -> int:
     if not base.is_dir():
         print(f"mind1 index-all: not a directory: {base}", file=sys.stderr)
         return 2
+    if not args.skip_manifest_check:
+        # Checked against the same set the sweep will walk, so a repository it would skip
+        # cannot stop it, and one it would index cannot slip through unchecked.
+        from .indexing import _looks_like_repo
+        repos = sorted(d for d in base.iterdir() if _looks_like_repo(d))
+        if not preflight(repos, sys.stderr):
+            return 1
     llm = None
     if args.fill_gaps:
         built = _build_llm(args, "mind1 index-all", need_embed=False)
@@ -352,6 +363,32 @@ def _guidance_report(g: dict, cmd: str) -> None:
           + (f" — {g['edges']} edges to {g['services']} services" if g.get("edges") else ""))
     for problem in g.get("problems", []):
         print(f"  {problem}", file=sys.stderr)
+
+
+def _cmd_check(args) -> int:
+    """Report manifest problems and index nothing.
+
+    Exit 1 for a broken manifest, so a service repository can gate its own CI on it.
+    """
+    target = Path(args.path)
+    if not target.is_dir():
+        print(f"mind1 check: not a directory: {target}", file=sys.stderr)
+        return 2
+    if args.all:
+        looked_at, problems = check_tree(target)
+        subject = f"{looked_at} repositor" + ("y" if looked_at == 1 else "ies")
+    else:
+        problems = check_repo(target)
+        subject = target.name
+    for p in problems:
+        print(p.render(), file=sys.stderr)
+    errors = [p for p in problems if p.level == "error"]
+    if errors:
+        print(f"mind1 check: {len(errors)} error(s) in {subject}", file=sys.stderr)
+        return 1
+    print(f"mind1 check: {subject} ok"
+          + (f" ({len(problems)} warning(s))" if problems else ""))
+    return 0
 
 
 def _cmd_resolve(args) -> int:
@@ -706,6 +743,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="after indexing, LLM-resolve the sites the parsers could not (grounded)")
     p.add_argument("--stats", action="store_true",
                    help="report how long each indexing step took")
+    p.add_argument("--skip-manifest-check", action="store_true", dest="skip_manifest_check",
+                   help="index even if the manifest is invalid (it is validated first by "
+                        "default, because a bad manifest builds a wrong graph silently)")
     _llm_args(p, with_embed=False)
     p.set_defaults(func=_cmd_index)
 
@@ -718,8 +758,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--jobs", "-j", type=int, default=1, metavar="N",
                    help="index N repositories at once. Most of the time is spent waiting on "
                         "external indexer processes, so this scales well past the core count")
+    p.add_argument("--skip-manifest-check", action="store_true", dest="skip_manifest_check",
+                   help="sweep even if some manifest is invalid")
     _llm_args(p, with_embed=False)
     p.set_defaults(func=_cmd_index_all)
+
+    p = sub.add_parser("check", help="validate repository manifests without indexing")
+    p.add_argument("path", help="a repository, or a directory of them with --all")
+    p.add_argument("--all", action="store_true",
+                   help="check every repository directly under the given directory")
+    p.set_defaults(func=_cmd_check)
 
     p = sub.add_parser("resolve", help="(re)compute cross-repo service->service edges")
     p.add_argument("--db", default=_DEFAULT_DB)

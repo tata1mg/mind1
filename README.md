@@ -125,6 +125,7 @@ streamable-HTTP behind a shared bearer token, with the index opened read-only. S
 
 ```bash
 mind1 index /path/to/repo --db mind1.db     # a single repo instead of a fleet
+mind1 check /path/to/repo                   # validate a manifest, index nothing
 mind1 resolve --db mind1.db                 # recompute cross-repo edges
 mind1 forget old-service --db mind1.db      # take a repo back out of the index
 mind1 export-graph --db mind1.db -o mesh.html   # self-contained HTML render, no server
@@ -360,12 +361,13 @@ To skip the summaries and index embeddings alone, pass `--kinds` without them.
 ### mind1.yaml, for when the guess is wrong
 
 Everything above is inferred, and the inference is that one repo is one service named after
-its directory. A `mind1.yaml` at a repo root overrides that. Four keys, each optional,
+its directory. A `mind1.yaml` at a repo root overrides that. Five keys, each optional,
 and `mind1.yml` and `mind1.json` work the same:
 
 | Key | Declares | Without it |
 |---|---|---|
 | `services` | what this repo deploys, each with a `name`, a `path` and an optional `language` | the repo is one service, named after its directory |
+| `deployments` | names this one codebase runs under, when it is deployed more than once | the repo is one node in the mesh |
 | `libraries` | paths that are code only and deploy nowhere | nothing is treated as library-only code |
 | `guidance` | paths holding your team's authored engineering rules | no authored rules |
 | `hosts` | hostnames mapped to service names, for addresses the resolvers decline | heuristics only |
@@ -385,6 +387,56 @@ hosts:
   internal-lb-7.example.com: orders
   "*.payments.internal": payments
 ```
+
+### One repository, several deployments
+
+A repository is often deployed more than once from one image, with a runtime switch
+deciding what each instance does, and callers address each instance by its own name. The
+code is identical; the nodes are not. Declare them:
+
+```yaml
+# mind1.yaml
+deployments:
+  - name: orders_api
+    default: true
+    aliases: [orders]
+  - name: orders_client
+  - name: orders_background
+```
+
+Each deployment becomes a node callers can resolve to, so a service that calls
+`ORDERS_CLIENT.HOST` lands on `orders_client` rather than on nothing. The code is indexed
+once and shared, not copied three times.
+
+`aliases` are matched, never created. They let a caller's own name for a deployment find it
+without adding a node nobody deploys.
+
+`default: true` is required, and only one deployment may carry it. It is where an edge goes
+when nothing in the caller says which deployment it means. It is declared rather than
+inferred from the repository name, because a repository is not always deployed under its
+own name. Indexing fails if no deployment is marked default, because the alternative is a
+graph that is built and wrong.
+
+Until a deployment narrows its routes, every deployment owns every interface in the
+repository, and `list_interfaces` reports all of them for each. `deployments` cannot be
+combined with `services` or `libraries`: those split a repository into separate codebases,
+and this names several runs of one.
+
+### Checking a manifest
+
+```bash
+mind1 check path/to/repo        # one repository
+mind1 check ~/repos --all       # every repository under a directory
+```
+
+It reads manifests, reports every problem it finds, and indexes nothing. It exits non-zero
+on an error, so a service repository can gate its own CI on it and learn its manifest is
+broken when somebody edits it rather than when somebody else's nightly sweep behaves oddly.
+
+`index` and `index-all` run the same pass before they index anything, and stop without
+writing if it fails. A manifest error changes how the graph is assembled rather than just
+omitting one repository from it, so finishing the sweep would produce a wrong graph with
+nothing to say so. `--skip-manifest-check` indexes anyway.
 
 A repo that is entirely a library declares only `libraries`, with `path: "."`. Its code is
 indexed and `find_symbol` reaches it, but it contributes no service and no interfaces. That
