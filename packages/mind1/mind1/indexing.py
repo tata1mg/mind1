@@ -352,10 +352,31 @@ def index_all(base_dir: Path, store: SqliteStore, *, language: str = "auto", llm
     # Rulebooks are collected across the whole sweep and ingested once at the end. A sweep
     # has seen every rulebook there is, so it is the only caller entitled to withdraw a rule
     # that has disappeared.
-    books = [root for repo in repos for root in guidance_roots(repo)]
+    def _roots(repo: Path) -> list:
+        """Rulebooks a repo declares, or none if its manifest cannot be read.
+
+        Reading the manifest here, outside the per-repo guard below, made a single
+        unparseable manifest abort the whole sweep before any repository was indexed --
+        the opposite of the resilience this function promises. A repo whose manifest is
+        broken is recorded as failed by the loop, which is where that belongs. The CLI
+        validates every manifest before this runs (`check.preflight`), so reaching this
+        means the caller asked to sweep anyway.
+        """
+        try:
+            return guidance_roots(repo)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _indexable(repo: Path) -> bool:
+        try:
+            return bool(resolve_services(repo))
+        except Exception:  # noqa: BLE001
+            return True   # let the loop index it, fail, and report why
+
+    books = [root for repo in repos for root in _roots(repo)]
     # A repo that declares only rules has nothing to index, so counting it among the repos
     # considered would report a rulebook as a repository the sweep failed to index.
-    rulebooks_only = [d for d in repos if guidance_roots(d) and not resolve_services(d)]
+    rulebooks_only = [d for d in repos if _roots(d) and not _indexable(d)]
     repos = [d for d in repos if d not in rulebooks_only]
 
     def extract(repo: Path) -> tuple:
