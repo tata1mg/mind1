@@ -2,8 +2,70 @@
 
 ## Unreleased
 
-One repository can be deployed under several names, and manifests are validated before
-anything is indexed.
+One repository can be deployed under several names, manifests are validated before anything
+is indexed, and a service summary now describes the whole service.
+
+### Service summaries cover the whole service
+
+Three separate defects meant a summary described part of a service and read as though it
+described all of it.
+
+**Answers were stored cut off.** The service budget was 350 tokens and the prompt asked for
+an exhaustive list of responsibilities, so the model began an enumeration it could not
+finish and the stored text ended mid-sentence. Nothing noticed: `complete()` returned a bare
+string and discarded the reason the model stopped. Providers now report it, a cut-off answer
+is trimmed to its last complete sentence, and the run says how many were trimmed. The
+service budget is 900 tokens and the library budget 500, and both prompts now ask for
+continuous prose rather than headed lists, which spent the budget on structure.
+
+Trimming is careful about one thing in particular: a full stop after a digit is a list
+marker, not a sentence ending. These are exactly the answers cut off partway through an
+enumeration, so the last full stop in the text is usually the `6.` of a heading the model
+never finished.
+
+**Endpoints were selected in storage order.** Interfaces arrive in primary-key order and an
+id is `interface:<codebase>:<method>-<path>`, so the first 60 were sorted by HTTP method and
+then by path. A large service handed its summariser every `DELETE` it owned, then `GET`s
+until the budget ran out, and no `POST` or `PUT` at all. Selection now round-robins across
+route families *and* methods, so both are represented before any group gets a second slot.
+
+The prompt also carries a count for every family, including those with no endpoint shown.
+What it said before was `… and N more`, which tells a model something is missing but not
+what, so it described what it saw and implied that was everything.
+
+**The content hash covered only the shown endpoints**, so on a large service a change
+outside that window left the hash identical and the service was never re-summarised. It now
+covers all of them.
+
+### Two passes for the largest services
+
+Above `MIND1_SUMMARY_FAMILY_THRESHOLD` endpoints (default 120) no sample of endpoints
+describes the surface. Each route family is summarised first, and the service summary is
+written from those family summaries rather than from raw endpoints. This is the same move
+that makes service summaries work at all: interfaces are summarised before services so the
+model condenses rather than invents.
+
+The extra calls happen only for services past the threshold, only after the content hash has
+decided the service needs summarising, and never during grounding, which runs for every
+service on every run.
+
+### Measured
+
+On one private fleet of 155 services with endpoints:
+
+- 33 services exceed the two-pass threshold; the largest has 1186 endpoints across 38 route
+  families, of which 15 previously reached the prompt and all 38 now do.
+- Of the 21 services between 61 and 120 endpoints, every one now sees every HTTP method it
+  serves; before, some saw two of five. Family coverage reached 100% for 20 of the 21, the
+  exception covering 51 of 52.
+
+### Upgrading
+
+Service and library summaries are regenerated once on the next `mind1 enrich`, because the
+prompts changed. Prompt wording is not part of the content hash, so a per-kind prompt version
+was added to it; without that, rewording a prompt changed nothing and every object kept the
+summary the old wording produced. Interface summaries are not affected and are not
+regenerated.
 
 ### One repository, several deployments
 

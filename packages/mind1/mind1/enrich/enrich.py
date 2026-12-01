@@ -22,34 +22,67 @@ from .repo_docs import declared
 _IFACE_SYS = "You write terse, one-sentence descriptions of what an API endpoint does."
 _SVC_SYS = ("You describe what a microservice is responsible for, in plain prose, for an "
             "engineer who has never seen it. Cover the distinct areas of functionality it "
-            "owns. Use only what you are given; do not invent capabilities.")
+            "owns. Use only what you are given; do not invent capabilities. Write "
+            "continuous prose: no markdown headings, no numbered or bulleted lists, and do "
+            "not quote endpoint paths back. Name the domain concepts instead.")
 _LIB_SYS = ("You describe what a shared code library provides, in plain prose, for an "
             "engineer deciding whether to reuse it instead of writing their own. Cover the "
             "distinct capabilities it offers. Use only what you are given; do not invent "
-            "capabilities.")
+            "capabilities. Write continuous prose: no markdown headings and no lists.")
+#: One route family of a large service, condensed before the service itself is described.
+_FAMILY_SYS = ("You describe, in one or two sentences, what one group of a service's "
+               "endpoints is collectively for. Use only what you are given.")
 _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
+
+#: Bumped when a kind's prompt changes, because the content hash is built from the facts a
+#: prompt is made of and not from the prompt itself. Without this, rewording a prompt
+#: changes nothing: every object still matches its stored hash, is skipped, and keeps the
+#: summary the old wording produced. Per kind, so improving the service prompt does not
+#: pay to regenerate every interface in the fleet.
+PROMPT_VERSION = {"interface": "1", "service": "2", "library": "2"}
 #: Every kind, in the order they must run: a service's prompt reads its endpoints'
 #: summaries, so endpoints go first whatever order the caller listed them in.
 KINDS = ("interface", "service", "library")
 
 #: Output budget per summary, by kind.
 #:
-#: An endpoint is one thing and a sentence describes it. A service is not: one sentence for
-#: a service with thirty-four endpoints described whichever third of them the prompt
-#: happened to include, and the rest of what it does was simply absent from search. There
-#: are two orders of magnitude fewer services than interfaces, so the longer budget costs
-#: a few percent of a run that is otherwise all interfaces.
+#: An endpoint is one thing and a sentence describes it. A service is not. The budget has
+#: to hold every area the service owns, because the model writes them in order and a cap
+#: does not truncate evenly: it drops whichever areas it had left to describe. At 350
+#: tokens that was most services with more than a handful of responsibilities, and the
+#: stored text ended mid-sentence. There are two orders of magnitude fewer services than
+#: interfaces, so a budget this size costs a few percent of a run that is otherwise
+#: entirely interfaces.
 TOKENS = {
     "interface": int(os.environ.get("MIND1_SUMMARY_TOKENS_INTERFACE", "48")),
-    "service": int(os.environ.get("MIND1_SUMMARY_TOKENS_SERVICE", "350")),
-    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "300")),
+    "service": int(os.environ.get("MIND1_SUMMARY_TOKENS_SERVICE", "900")),
+    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "500")),
+    "family": int(os.environ.get("MIND1_SUMMARY_TOKENS_FAMILY", "80")),
 }
 #: Hard cap on stored text, in characters, after generation. Roughly four characters per
 #: token with headroom, so it bounds a runaway model without truncating a complete answer.
 CHARS = {k: v * 6 for k, v in TOKENS.items()}
-#: How many endpoints to describe to the service summariser. The old limit of twelve was
-#: the reason a service's summary covered only part of it.
+#: How many endpoints to describe to the service summariser.
+#:
+#: Which 60 matters more than the 60. Interfaces arrive in primary-key order, and an id is
+#: `interface:<codebase>:<method>-<path>`, so the head of the list is sorted by HTTP method
+#: and then by path. Taking it gave a large service every DELETE it had, then GETs until
+#: the budget ran out, and no POST or PUT at all. `_select_covering` spreads the budget
+#: across route families instead.
 SVC_ENDPOINTS = int(os.environ.get("MIND1_SUMMARY_ENDPOINTS", "60"))
+#: Above this many endpoints, describe each route family first and write the service
+#: summary from those, rather than from a sample of raw endpoints. No sample represents a
+#: surface this large, and the families are what an engineer would name anyway.
+FAMILY_THRESHOLD = int(os.environ.get("MIND1_SUMMARY_FAMILY_THRESHOLD", "120"))
+#: Endpoints shown when describing one family, and families described at all. Both bound
+#: what one very large service can cost: a service of 1200 endpoints over 70 families would
+#: otherwise be 70 extra calls.
+FAMILY_ENDPOINTS = int(os.environ.get("MIND1_SUMMARY_FAMILY_ENDPOINTS", "40"))
+FAMILY_LIMIT = int(os.environ.get("MIND1_SUMMARY_FAMILY_LIMIT", "40"))
+#: Families named with a count in the census line, whether or not any of their endpoints
+#: were shown. Cheap, and it is what stops the model claiming full coverage of a surface
+#: it only saw part of.
+CENSUS_LIMIT = int(os.environ.get("MIND1_SUMMARY_CENSUS", "60"))
 #: How many endpoint paths ride along in the embedded text, and how long that text may be.
 #:
 #: Embedding cost rises with sequence length, and on a host without a GPU it rises enough
@@ -73,7 +106,7 @@ def _hash(*parts: str) -> str:
     return hashlib.sha1("|".join(p or "" for p in parts).encode()).hexdigest()[:16]
 
 
-def _iface_ground(obj) -> tuple[str, str]:
+def _iface_ground(obj) -> tuple[str, str, str]:
     """Prompt and content hash for one endpoint.
 
     The handler's own docstring is the best description of an endpoint that exists, it is
@@ -212,18 +245,129 @@ def _dependents(knowledge, obj) -> list[str]:
                    if e.from_id.startswith("service:") and e.from_id != obj.id})[:25]
 
 
-def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None) -> tuple[str, str]:
-    """Prompt and content hash for one service.
+# --- which endpoints a service's summariser gets to see ---------------------
+def family_of(path: str) -> str:
+    """The route family a path belongs to: its first meaningful segment.
+
+    Grouping key for both the census and the two-pass summariser. The first segment is
+    what a team names a surface by, it is present on every route in every framework, and
+    it is stable: a path parameter can only appear after it. A variable first segment, the
+    rare `/<tenant>/...` shape, groups under itself, which is correct -- those routes do
+    share a surface.
+    """
+    for part in (path or "").strip("/").split("/"):
+        if part:
+            return part
+    return "/"
+
+
+def _by_family(ifaces: list) -> "dict[str, list]":
+    """Interfaces grouped by family, each group in the order it arrived."""
+    out: dict[str, list] = {}
+    for i in ifaces:
+        out.setdefault(family_of((i.payload or {}).get("path", "")), []).append(i)
+    return out
+
+
+def _select_covering(ifaces: list, budget: int) -> list:
+    """`budget` interfaces chosen to cover the service, not the first `budget` of them.
+
+    Round-robin across groups, largest first, until the budget is spent. Every group
+    contributes one endpoint before any contributes a second, and a larger group still ends
+    up with more of the budget.
+
+    The group is a family *and* a method, not a family alone. Ids sort by method and then
+    path, which is the whole of the original problem: a service with hundreds of endpoints
+    handed its summariser every DELETE it owned and then GETs until the budget ran out, so
+    the summary described a read-only service. Spreading across families alone does not fix
+    that, because the same sort applies inside each family: the reads still come first and
+    still fill the quota. What a service does to a resource is half of what it is for.
+    """
+    if len(ifaces) <= budget:
+        return list(ifaces)
+    buckets: dict[tuple[str, str], list] = {}
+    for i in ifaces:
+        pay = i.payload or {}
+        buckets.setdefault((family_of(pay.get("path", "")), pay.get("method") or ""),
+                           []).append(i)
+    groups = sorted(buckets.values(), key=lambda g: (-len(g), g[0].id))
+    picked: list = []
+    for rnd in range(max(len(g) for g in groups)):
+        for g in groups:
+            if rnd < len(g):
+                picked.append(g[rnd])
+                if len(picked) == budget:
+                    return picked
+    return picked
+
+
+def _census(ifaces: list, limit: int) -> str:
+    """`family count` for every family, as one line, or "" when there is nothing to add.
+
+    What the prompt said before was "… and N more", which tells a model nothing it can act
+    on: it knows something is missing but not what, so it describes what it was shown and
+    implies that is everything. A count per family lets it name an area it has only seen
+    the size of, and makes the omission visible to anyone reading the prompt back.
+    """
+    counts = {f: len(g) for f, g in _by_family(ifaces).items()}
+    if len(counts) < 2:
+        return ""
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+    shown = ", ".join(f"/{f} {n}" for f, n in ranked)
+    more = len(counts) - len(ranked)
+    return (f"All {len(ifaces)} endpoints by family"
+            + (f" (top {len(ranked)} of {len(counts)})" if more else "")
+            + f": {shown}" + (f", and {more} smaller families" if more else ""))
+
+
+def _iface_line(i, summary_of) -> str:
+    """One endpoint as the summariser sees it: what it is, and what it was found to do."""
+    pay = i.payload or {}
+    bits = [f"{pay.get('method', '')} {pay.get('path', '')}".strip()]
+    if pay.get("handler"):
+        bits.append(f"handler {pay['handler']}")
+    said = (summary_of(i.id) if summary_of else None) or (i.summary or "")
+    if said:
+        bits.append(said.strip())
+    return "  " + " — ".join(bits)
+
+
+#: Where a `FamilyPlan`'s summaries are spliced into the prompt once they exist. The prompt
+#: is built before the calls are made, so it is written with a hole in it.
+FAMILIES_MARK = "<<FAMILIES>>"
+
+
+class FamilyPlan:
+    """LLM work that has to happen before a large service's own prompt can be written.
+
+    Held as data rather than done on the spot because `_svc_ground` runs on the thread that
+    owns the store connection, and because it runs for every service including the ones the
+    content hash is about to skip. Grounding must stay free; the calls happen in
+    `_summarise`, on a worker, only for services that got past the gate.
+    """
+
+    __slots__ = ("families",)
+
+    def __init__(self, families: "list[tuple[str, list[str]]]"):
+        self.families = families
+
+
+def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None):
+    """Prompt, content hash, embedding vocabulary and any deferred LLM work, for a service.
 
     Enrichment runs interfaces before services, so by the time a service is summarised
     every endpoint it owns already has its own grounded one-liner. Synthesising from those
     means the model is condensing rather than inventing, which is what lets the output be
-    long without becoming fiction: ask for three hundred tokens from a slug and twelve URL
+    long without becoming fiction: ask for several hundred tokens from a slug and twelve URL
     paths and a model will pad confidently with responsibilities the service does not have.
 
     Handler names carry meaning a path does not -- `personalised_package_abnormal_params`
     says more than `/pkd/personalised-pkg-abnormal-params` -- and outbound calls and queues
     say what the service is for in a way its own endpoints cannot.
+
+    Above `FAMILY_THRESHOLD` endpoints no sample is a fair description, so the endpoint
+    listing is replaced by a per-family one written by the model itself. That work is
+    returned as a `FamilyPlan` rather than done here; see the class for why.
     """
     slug = obj.object_id
     # A prefix range, not a scan: this runs once per service, and loading every interface
@@ -235,18 +379,22 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None) -> tuple[str, str
                     if i.id.split(":")[1] == cb])
     summary_of = getattr(semantic, "summary_of", None)
 
-    lines, shape = [], []
-    for i in ifaces[:SVC_ENDPOINTS]:
-        pay = i.payload
-        path = pay.get("path", "")
-        bits = [f"{pay.get('method', '')} {path}".strip()]
-        if pay.get("handler"):
-            bits.append(f"handler {pay['handler']}")
-        said = (summary_of(i.id) if summary_of else None) or (i.summary or "")
-        if said:
-            bits.append(said.strip())
-        lines.append("  " + " — ".join(bits))
-        shape.append(f"{path}:{said[:40]}")
+    # The hash covers every endpoint, not the ones that happen to be shown. It used to be
+    # built from the selected slice, so on a large service a change to anything outside
+    # that slice left the hash identical and the service was never re-summarised.
+    shape = [f"{(i.payload or {}).get('path', '')}:"
+             f"{((summary_of(i.id) if summary_of else None) or i.summary or '')[:40]}"
+             for i in ifaces]
+
+    plan = None
+    lines: list[str] = []
+    if len(ifaces) > FAMILY_THRESHOLD:
+        groups = sorted(_by_family(ifaces).items(), key=lambda kv: (-len(kv[1]), kv[0]))
+        plan = FamilyPlan([(f, [_iface_line(i, summary_of) for i in g[:FAMILY_ENDPOINTS]])
+                           for f, g in groups[:FAMILY_LIMIT]])
+    else:
+        lines = [_iface_line(i, summary_of)
+                 for i in _select_covering(ifaces, SVC_ENDPOINTS)]
 
     outbound = sorted({o.get("host") or o.get("path", "")
                        for o in (obj.payload.get("outbound") or [])})[:20]
@@ -261,17 +409,21 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None) -> tuple[str, str
     # rather than printing "(none discovered)" is what stops a model inventing a service
     # from its slug.
     exported, modules = ([], [])
-    if not lines and not queues:
+    if not ifaces and not queues:
         exported, modules = _exported(knowledge, slug, SVC_SYMBOLS)
 
     prompt = [f"Service: {slug}"]
     if claims:
         prompt += [""] + claims
     prompt += ["", "Observed surface, extracted from source this run:"]
-    if lines:
+    if plan is not None:
+        prompt += ["", f"It exposes {len(ifaces)} endpoints, in these groups:",
+                   FAMILIES_MARK]
+    elif lines:
         prompt += ["", "Endpoints it exposes:"] + lines
-        if len(ifaces) > SVC_ENDPOINTS:
-            prompt.append(f"  … and {len(ifaces) - SVC_ENDPOINTS} more")
+    census = _census(ifaces, CENSUS_LIMIT)
+    if census and (plan is not None or len(ifaces) > len(lines)):
+        prompt += ["", census]
     if queues:
         prompt += ["", "Message channels: " + ", ".join(queues)]
     if exported:
@@ -279,7 +431,7 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None) -> tuple[str, str
                        "exports:"] + exported
     if modules:
         prompt += ["", "Top-level modules: " + ", ".join(modules)]
-    if not lines and not queues and not exported:
+    if not ifaces and not queues and not exported:
         prompt += ["", "  (nothing discovered)"]
     if outbound:
         prompt += ["", "It calls out to: " + ", ".join(outbound)]
@@ -287,23 +439,27 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None) -> tuple[str, str
     if dependents:
         prompt += ["", "Depended on by: " + ", ".join(dependents)]
     prompt += ["",
-               "Describe what this service is responsible for. Cover each distinct area "
-               "of functionality above, not just the first few. Name the domain concepts "
-               "an engineer would search for. Plain prose, no preamble, no closing "
-               "summary paragraph, and nothing that is not supported by what you were "
-               "given. Where the declared purpose and the observed surface disagree, "
-               "follow the observed surface."]
+               "Describe what this service is responsible for. Cover every area of "
+               "functionality above, including the ones listed only as a family and a "
+               "count, and give the later ones as much attention as the first. Name the "
+               "domain concepts an engineer would search for. Continuous prose: no "
+               "headings, no numbered or bulleted lists, no preamble, no closing summary, "
+               "and do not quote endpoint paths back. Nothing that is not supported by "
+               "what you were given. Where the declared purpose and the observed surface "
+               "disagree, follow the observed surface."]
     # Endpoint paths are vocabulary a summary will not fully contain, and they are what a
     # query like "payment refunds" actually matches on. Carried separately so they reach
-    # the vector without being shown to a reader. With no endpoints, the module names play
-    # the same role.
-    vocab = (" ".join(i.payload.get("path", "") for i in ifaces[:EMBED_PATHS])
+    # the vector without being shown to a reader. Selected for coverage for the same reason
+    # the prompt is: the head of the list is one corner of the service. With no endpoints,
+    # the module names play the same role.
+    vocab = (" ".join((i.payload or {}).get("path", "")
+                      for i in _select_covering(ifaces, EMBED_PATHS))
              or " ".join(modules))
     # claims_hash is in the hash so that editing a README re-summarises that one service.
     return ("\n".join(prompt),
-            _hash(slug, *sorted(shape), *outbound, *queues, *dependents,
-                  *_names(exported), claims_hash),
-            vocab)
+            _hash(PROMPT_VERSION["service"], slug, *sorted(shape), *outbound, *queues,
+                  *dependents, *_names(exported), claims_hash),
+            vocab, plan)
 
 
 def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
@@ -331,20 +487,28 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
     prompt += ["",
                "Describe what this library provides. Cover each distinct capability above, "
                "not just the first few. Name the domain concepts and the problems it "
-               "solves, in the words an engineer would search for. Plain prose, no "
-               "preamble, no closing summary paragraph, and nothing that is not supported "
+               "solves, in the words an engineer would search for. Continuous prose: no "
+               "headings, no lists, no preamble, no closing summary paragraph, and "
+               "nothing that is not supported "
                "by what you were given. Where the declared purpose and the observed "
                "surface disagree, follow the observed surface."]
     # Module names are the vocabulary a summary will not fully contain, so they ride along
     # in the embedded text the way endpoint paths do for a service.
     return ("\n".join(prompt),
-            _hash(slug, *_names(exported), claims_hash),
-            " ".join(modules))
+            _hash(PROMPT_VERSION["library"], slug, *_names(exported), claims_hash),
+            " ".join(modules), None)
 
 
-def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic) -> tuple[str, str, str]:
+def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic):
+    """(prompt, content hash, embedding vocabulary, deferred LLM work or None).
+
+    Deliberately free of LLM calls, for both of the reasons this is called: the hash it
+    returns decides whether any call is made at all, and it runs on the thread that owns
+    the store connection.
+    """
     if kind == "interface":
-        return _iface_ground(obj)
+        prompt, chash, vocab = _iface_ground(obj)
+        return prompt, _hash(PROMPT_VERSION["interface"], chash), vocab, None
     if kind == "library":
         return _lib_ground(obj, knowledge)
     return _svc_ground(obj, knowledge, semantic)
@@ -388,15 +552,67 @@ def _embed_text(obj, kind: str, summary: str, vocab: str = "") -> str:
     return " ".join(p for p in (x.strip() for x in parts) if p)[:EMBED_CHARS]
 
 
-def _summarise(llm: LLMProvider, kind: str, prompt: str) -> str:
-    """One summary. Pure with respect to the store, so it is safe to run on a worker."""
+def _finished(text: str) -> str:
+    """`text` with a trailing incomplete sentence removed.
+
+    Only used on an answer the model did not finish. A cut-off answer is not just short:
+    it ends mid-word, often mid-heading, and that fragment is what gets stored and shown as
+    the service's description. Dropping back to the last sentence that completed costs a
+    clause and never looks broken. If nothing completed, the fragment is still better than
+    nothing, so it is kept.
+
+    A full stop after a digit is not a sentence ending, it is a list marker. That matters
+    precisely here: the answers this runs on are the ones cut off partway through an
+    enumeration, so the last full stop in the text is usually the `6.` of the heading the
+    model never finished writing. Cutting there keeps the stray number.
+    """
+    text = text.strip()
+    cut = -1
+    for i, ch in enumerate(text):
+        if ch not in ".!?":
+            continue
+        if ch == "." and i and text[i - 1].isdigit():
+            continue
+        cut = i + 1
+    return text[:cut].strip() if cut > 0 else text
+
+
+def _families(llm: LLMProvider, plan: FamilyPlan) -> str:
+    """One line per route family, each written by the model from that family's endpoints."""
+    out = []
+    for name, lines in plan.families:
+        said = llm.complete(
+            "\n".join([f"Endpoint group: /{name}", "", "Endpoints in it:", *lines, "",
+                        "In one or two sentences, say what this group of endpoints is "
+                        "collectively for. Reply with only those sentences."]),
+            system=_FAMILY_SYS, max_tokens=TOKENS["family"])
+        out.append(f"  /{name} ({len(lines)} shown) \u2014 {str(said).strip()}")
+    return "\n".join(out)
+
+
+def _summarise(llm: LLMProvider, kind: str, prompt: str,
+               plan: "FamilyPlan | None" = None) -> tuple[str, bool]:
+    """(summary, whether the model was cut off). Pure with respect to the store, so it is
+    safe to run on a worker.
+
+    A large service costs one call per route family before its own, which is why `plan` is
+    resolved here and not during grounding: by this point the content hash has already
+    decided that this service needs summarising at all.
+    """
     system = _SYSTEM.get(kind, _SVC_SYS)
-    summary = llm.complete(prompt, system=system, max_tokens=TOKENS.get(kind, 48)).strip()
+    if plan is not None:
+        prompt = prompt.replace(FAMILIES_MARK, _families(llm, plan))
+    answer = llm.complete(prompt, system=system, max_tokens=TOKENS.get(kind, 48))
+    # Read before stripping: `str` methods return a plain `str` and drop the flag.
+    truncated = bool(getattr(answer, "truncated", False))
+    summary = str(answer).strip()
     # An endpoint answer is one line; a service answer is prose and may run to several, so
     # only the first line is kept where that is the shape asked for.
     if kind == "interface":
         summary = summary.split("\n")[0]
-    return _whole_sentences(summary, CHARS.get(kind, 300))
+    if truncated:
+        summary = _finished(summary)
+    return _whole_sentences(summary, CHARS.get(kind, 300)), truncated
 
 
 #: Objects per batch. Each batch is one embedding request and one commit, so this trades
@@ -433,7 +649,7 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
     knowledge: KnowledgeStore = store
     semantic: SemanticStore = store
     model = embedder.model
-    generated = skipped = 0
+    generated = skipped = truncated = 0
     say = progress or (lambda *a: None)
 
     # Load the embedding model before any summarising. It is loaded lazily on first use,
@@ -476,7 +692,7 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
         batch: list = []            # (obj, summary, content_hash, vocab)
 
         def ready(kind=kind, objs=objs, existing=existing, todo=todo, batch=batch):
-            """(obj, prompt, hash, vocab) for each object that still needs a summary.
+            """(obj, prompt, hash, vocab, plan) for each object that still needs a summary.
 
             Grounding stays on the calling thread even when the summaries do not: a
             service's prompt is built by reading its interfaces back out of the store, and
@@ -484,7 +700,7 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
             """
             nonlocal skipped
             for n, obj in enumerate(objs, 1):
-                prompt, chash, vocab = _ground(kind, obj, knowledge, semantic)
+                prompt, chash, vocab, plan = _ground(kind, obj, knowledge, semantic)
                 if existing.get(obj.id) == chash:
                     skipped += 1
                     say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
@@ -497,12 +713,14 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                 say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
                                "pending": len(batch), "skipped": skipped,
                                "id": obj.id, "state": "summarising"})
-                yield obj, prompt, chash, vocab
+                yield obj, prompt, chash, vocab, plan
 
         try:
             if jobs <= 1:
-                for obj, prompt, chash, vocab in ready():
-                    batch.append((obj, _summarise(llm, kind, prompt), chash, vocab))
+                for obj, prompt, chash, vocab, plan in ready():
+                    summary, cut = _summarise(llm, kind, prompt, plan)
+                    truncated += cut
+                    batch.append((obj, summary, chash, vocab))
                     if len(batch) >= BATCH:
                         generated += flush(kind, batch)
             else:
@@ -526,8 +744,8 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                             if nxt is None:
                                 drained = True
                                 break
-                            obj, prompt, chash, vocab = nxt
-                            fut = pool.submit(_summarise, llm, kind, prompt)
+                            obj, prompt, chash, vocab, plan = nxt
+                            fut = pool.submit(_summarise, llm, kind, prompt, plan)
                             inflight[fut] = (obj, chash, vocab)
                         if not inflight:
                             break
@@ -538,7 +756,9 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                         done, _ = wait(inflight, return_when=FIRST_COMPLETED)
                         for fut in done:
                             obj, chash, vocab = inflight.pop(fut)
-                            batch.append((obj, fut.result(), chash, vocab))
+                            summary, cut = fut.result()
+                            truncated += cut
+                            batch.append((obj, summary, chash, vocab))
                             if len(batch) >= BATCH:
                                 generated += flush(kind, batch)
             generated += flush(kind, batch)
@@ -552,4 +772,8 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                 pass
             raise
 
-    return {"generated": generated, "skipped": skipped, "model": model}
+    # Reported rather than only handled. A run that keeps hitting the cap is a sign the
+    # budget is too small for this fleet's services, and silently trimming every answer
+    # would hide exactly the thing worth knowing.
+    return {"generated": generated, "skipped": skipped, "truncated": truncated,
+            "model": model}

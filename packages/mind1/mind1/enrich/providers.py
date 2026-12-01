@@ -106,9 +106,33 @@ def _get(url: str, timeout: int = 15) -> dict:
         raise ProviderError(f"request to {url} failed: {exc}") from exc
 
 
+class Answer(str):
+    """What a model returned, carrying whether the token cap cut it off.
+
+    A `str` subclass rather than a tuple so every existing caller keeps working unchanged:
+    an answer is still a string everywhere it is sliced, stripped, compared or stored. Only
+    a caller that needs to know reads `.truncated`, and it must read it before stripping,
+    since `str` methods return a plain `str` and drop the attribute.
+
+    It exists because the signal was being thrown away. Both providers receive a reason the
+    generation stopped and returned only the text, so a summary severed mid-sentence was
+    indistinguishable from a complete one and got stored as the service's description.
+    """
+
+    truncated: bool
+
+    def __new__(cls, text: str, truncated: bool = False) -> "Answer":
+        self = super().__new__(cls, text)
+        self.truncated = bool(truncated)
+        return self
+
+
 @runtime_checkable
 class LLMProvider(Protocol):
-    def complete(self, prompt: str, *, system: Optional[str] = None, max_tokens: int = 64) -> str: ...
+    def complete(self, prompt: str, *, system: Optional[str] = None,
+                 max_tokens: int = 64) -> str:
+        """The model's answer. An `Answer` where the provider knows it was cut off."""
+        ...
 
 
 @runtime_checkable
@@ -127,7 +151,9 @@ class OllamaLLM:
                 "options": {"num_predict": max_tokens}}
         if system:
             body["system"] = system
-        return _post(f"{self.base_url}/api/generate", body).get("response", "").strip()
+        r = _post(f"{self.base_url}/api/generate", body)
+        return Answer((r.get("response") or "").strip(),
+                      r.get("done_reason") == "length")
 
 
 class OllamaEmbeddings:
@@ -163,7 +189,9 @@ class OpenAICompatLLM:
         r = _post(f"{self.base_url}/chat/completions",
                   {"model": self.model, "messages": msgs, "max_tokens": max_tokens},
                   headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None)
-        return r["choices"][0]["message"]["content"].strip()
+        choice = r["choices"][0]
+        return Answer((choice["message"]["content"] or "").strip(),
+                      choice.get("finish_reason") == "length")
 
 
 class OpenAICompatEmbeddings:
