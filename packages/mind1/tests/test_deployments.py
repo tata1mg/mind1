@@ -220,3 +220,54 @@ def test_a_fleet_with_no_deployments_resolves_exactly_as_before(tmp_path):
 
     out = _calls(s)
     assert list(out) == ["service:orders"] and out["service:orders"]["confidence"] == "high"
+
+
+def _queue(store, codebase, method, channel):
+    gid = f"{codebase}:{method.lower()}-{channel}"
+    store.upsert_object(KnowledgeObject(
+        "interface", gid, gid, None, "unknown", "static", "index", None, None,
+        {"type": "event", "method": method, "path": channel, "framework": "kombu"}))
+
+
+def test_a_queue_edge_lands_on_a_deployment_not_the_codebase(tmp_path):
+    """A channel is declared by an interface, and an interface is filed under the code that
+    serves it, so both ends of a queue edge start out as codebases. Emitting the bare
+    codebase named a node that does not exist and the edge was dropped, so the coupling
+    disappeared from the graph. It survived wherever the default deployment happened to
+    carry the repository name, which is most of them."""
+    s = SqliteStore(str(tmp_path / "q.db"))
+    _svc(s, "routing_api", codebase="routing", default=True)
+    _svc(s, "routing_engine", codebase="routing")
+    _svc(s, "billing")
+    _queue(s, "routing", "PUBLISH", "invoices")
+    _queue(s, "billing", "CONSUME", "invoices")
+    s.commit()
+
+    resolve(s, s, s)
+    s.commit()
+
+    out = [(e.from_id, e.to_id) for e in s.edges_of("service:routing_api", "out")
+           if e.relationship == "publishes_to"]
+    assert out == [("service:routing_api", "service:billing")]
+
+
+def test_a_shared_channel_edge_lands_on_a_deployment_too(tmp_path):
+    """The direction-unknown half of the same pass, and the one that actually regressed on
+    a real fleet: 14 shared-channel edges fell to 3."""
+    s = SqliteStore(str(tmp_path / "q.db"))
+    _svc(s, "routing_api", codebase="routing", default=True)
+    _svc(s, "routing_engine", codebase="routing")
+    _svc(s, "billing")
+    _queue(s, "routing", "CONSUME", "invoices")
+    _queue(s, "billing", "CONSUME", "invoices")
+    s.commit()
+
+    resolve(s, s, s)
+    s.commit()
+
+    # The pair is unordered: neither end declared a direction, which is the whole point of
+    # this edge type. What matters is that both ends are nodes.
+    shared = [(e.from_id, e.to_id) for e in s.edges_of("service:routing_api", "both")
+              if e.relationship == "shares_channel"]
+    assert shared == [("service:billing", "service:routing_api")]
+    assert s.get("service:routing") is None, "the codebase is not a node, and was the bug"
