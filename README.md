@@ -356,6 +356,14 @@ mind1 serve  --db mind1.db --embed-model bge-m3  # enables discover_* tools
 `mind1 enrich` writes both summaries and embeddings by default, so it needs both models and
 exits with an error if either is missing. `mind1 enrich --pull` fetches whatever is absent.
 To skip the summaries and index embeddings alone, pass `--kinds` without them.
+
+A service summary has to cover the whole service, which is harder than it sounds for a large
+one. Endpoints are selected to span every route family and every HTTP method rather than
+taken in storage order, the prompt carries a count of every family including those with no
+endpoint shown, and above `MIND1_SUMMARY_FAMILY_THRESHOLD` endpoints each family is
+described first and the service summary is written from those. If the model runs out of
+output budget the answer is trimmed to its last complete sentence and the run reports how
+often that happened; raise `MIND1_SUMMARY_TOKENS_SERVICE` if it is happening a lot.
 </details>
 
 ### mind1.yaml, for when the guess is wrong

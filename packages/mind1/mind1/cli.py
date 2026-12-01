@@ -511,8 +511,18 @@ def _cmd_enrich(args) -> int:
                       file=sys.stderr)
                 return 2
             eprog.done()
+            cut = r.get("truncated") or 0
             print(f"mind1 enrich: {r['generated']} enriched, {r['skipped']} unchanged "
-                  f"(model={r['model']}, kinds={','.join(summary_kinds)})")
+                  + (f", {cut} hit the token cap" if cut else "")
+                  + f" (model={r['model']}, kinds={','.join(summary_kinds)})")
+            if cut:
+                # Trimmed back to a whole sentence, so nothing reads as broken. It is still
+                # a short answer to a question that needed a longer one, and the fix is a
+                # bigger budget rather than a tidier truncation.
+                print(f"  {cut} summary(ies) were cut off by the output budget and "
+                      f"trimmed to the last complete sentence; raise "
+                      f"MIND1_SUMMARY_TOKENS_SERVICE if this is most of them.",
+                      file=sys.stderr)
     finally:
         store.close()
     return 0
