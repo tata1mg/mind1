@@ -1,0 +1,39 @@
+packages/mind1/mind1/cli.py
+  s_d5ea2fae8a9c21::t_69f90a39eaedde 514,516-525
+packages/mind1/mind1/enrich/providers.py
+  s_d5ea2fae8a9c21::t_043b39f15e9140 109-129,132-135,154-156,192-194
+packages/mind1/tests/test_summary_coverage.py
+  s_d5ea2fae8a9c21::t_2e0a82e0c6310d 269-285
+  s_d5ea2fae8a9c21::t_f38c9cef92b2ff 1-268
+README.md
+  s_d5ea2fae8a9c21::t_dd9456bd3cfd76 359-366
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_665d518535c414 5-68
+packages/mind1/mind1/enrich/enrich.py
+  s_d5ea2fae8a9c21::t_6657a2280b6dc7 273-284,288-293,563-567,570-576
+  s_d5ea2fae8a9c21::t_ad5024040d22b1 652,695,703,716,720-723,747-748,759-761,775-779
+  s_d5ea2fae8a9c21::t_09ad9d7ad3c569 109,510-511
+  s_d5ea2fae8a9c21::t_53171c28701dcf 332,355-356,361,367-370,382-397,412,419-422,424-426,434,442-449,452-456,460-462
+  s_d5ea2fae8a9c21::t_dc1e89d579e52a 248-272,285-287,294-331,333-334,340-354
+  s_d5ea2fae8a9c21::t_d7b04ffab4f199 25-27,31-34,36-42,49-55,58-60,65-71,73-85
+  s_d5ea2fae8a9c21::t_16744c78d8ef88 335-339,490-492,498-500,502-503,505-508
+  s_d5ea2fae8a9c21::t_7649a44c179578 555-562,568-569,577-601,603-608,613-615
+packages/mind1/tests/test_enrich.py
+  s_d5ea2fae8a9c21::t_d53705804676c9 222,466,482,494,499,509,525,556,570,573,587,591
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7d01ab8d36d998a5b5442d0f331f80d8d2edfa04",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
