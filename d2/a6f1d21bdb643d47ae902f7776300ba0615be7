@@ -1,0 +1,21 @@
+packages/mind1/mind1/enrich/enrich.py
+  s_d5ea2fae8a9c21::t_d23c915323b0d5 42,94-101,453-456,558-562,566-567,569-574
+packages/mind1/tests/test_summary_coverage.py
+  s_d5ea2fae8a9c21::t_02930b0174a292 296-345
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d2a6f1d21bdb643d47ae902f7776300ba0615be7",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
