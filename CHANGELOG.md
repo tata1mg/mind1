@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 One repository can be deployed under several names, manifests are validated before anything
 is indexed, and a service summary now describes the whole service.
+
+The minor moves rather than the patch: `index-all` now refuses to sweep past a broken
+manifest, which is a change of policy for anyone whose sweep has been tolerating one. Not
+1.0.0, for the same reason as last time: nothing here commits to a stable API.
 
 ### Service summaries cover the whole service
 

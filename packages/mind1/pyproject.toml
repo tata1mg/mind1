@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mind1"
-version = "0.4.0"
+version = "0.5.0"
 description = "The cross-repo context your coding agent cannot grep for: a service graph for microservices, derived from source and served over MCP."
 requires-python = ">=3.10"
 keywords = ["microservices", "mcp", "call-graph", "static-analysis", "code-intelligence", "ai-agents"]
