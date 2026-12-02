@@ -39,7 +39,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: changes nothing: every object still matches its stored hash, is skipped, and keeps the
 #: summary the old wording produced. Per kind, so improving the service prompt does not
 #: pay to regenerate every interface in the fleet.
-PROMPT_VERSION = {"interface": "1", "service": "2", "library": "2"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "3"}
 #: Every kind, in the order they must run: a service's prompt reads its endpoints'
 #: summaries, so endpoints go first whatever order the caller listed them in.
 KINDS = ("interface", "service", "library")
@@ -91,6 +91,14 @@ CENSUS_LIMIT = int(os.environ.get("MIND1_SUMMARY_CENSUS", "60"))
 #: two queries and improved a third, while the tail beyond it bought almost nothing.
 EMBED_PATHS = int(os.environ.get("MIND1_EMBED_PATHS", "30"))
 EMBED_CHARS = int(os.environ.get("MIND1_EMBED_CHARS", "1500"))
+#: Characters of that path vocabulary held back from the summary's share of the budget.
+#:
+#: The vocabulary used to be appended after the summary and the whole thing truncated, so
+#: on any service whose summary ran past the budget it was cut off entirely: measured at
+#: 3 characters of 400 surviving for one large service, and 0 for another. The paths exist
+#: precisely because the prose does not contain them, so losing them silently undid the
+#: reason they were collected.
+EMBED_VOCAB_CHARS = int(os.environ.get("MIND1_EMBED_VOCAB_CHARS", "450"))
 #: How much of a README's opening section to read. 0 turns it off, for anyone who wants the
 #: index to assert nothing a human wrote by hand.
 README_CHARS = int(os.environ.get("MIND1_SUMMARY_README_CHARS", "1500"))
@@ -442,7 +450,10 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None):
     if dependents:
         prompt += ["", "Depended on by: " + ", ".join(dependents)]
     prompt += ["",
-               "Describe what this service is responsible for. Cover every area of "
+               "Open with one sentence saying what kind of service this is and which "
+               "business domain it serves, in terms that would tell it apart from another "
+               "service doing similar work in a neighbouring domain. Then describe what "
+               "this service is responsible for. Cover every area of "
                "functionality above, including the ones listed only as a family and a "
                "count, and give the later ones as much attention as the first. Name the "
                "domain concepts an engineer would search for. Continuous prose: no "
@@ -544,15 +555,23 @@ def _embed_text(obj, kind: str, summary: str, vocab: str = "") -> str:
     `payment_engine` with endpoints under `/refunds` lost a query about payment refunds to
     a service whose sentence happened to use the word. The stored summary is still what a
     client reads; this is the text the vector is built from.
+
+    The pieces are fitted rather than concatenated and clipped. Everything here was added
+    because the summary alone was not enough, so letting the summary push any of it out
+    reverses each of those decisions in silence: the short identifying fields and the path
+    vocabulary keep their room, and the summary takes what is left, cut at a sentence.
     """
-    parts = [obj.name or "", summary or "", vocab or ""]
     pay = obj.payload or {}
     if kind == "interface":
-        parts += [f"{pay.get('method', '')} {pay.get('path', '')}",
-                  pay.get("handler") or "", (obj.summary or "")]
+        keep = [obj.name or "", f"{pay.get('method', '')} {pay.get('path', '')}",
+                pay.get("handler") or "", (obj.summary or "")]
     else:
-        parts.append(obj.id.split(":", 1)[-1].replace("_", " "))
-    return " ".join(p for p in (x.strip() for x in parts) if p)[:EMBED_CHARS]
+        keep = [obj.name or "", obj.id.split(":", 1)[-1].replace("_", " ")]
+    head = " ".join(p for p in (x.strip() for x in keep) if p)
+    tail = (vocab or "").strip()[:EMBED_VOCAB_CHARS]
+    room = EMBED_CHARS - len(head) - len(tail) - 2
+    body = _whole_sentences((summary or "").strip(), room) if room > 0 else ""
+    return " ".join(p for p in (head, body, tail) if p)[:EMBED_CHARS]
 
 
 def _finished(text: str) -> str:

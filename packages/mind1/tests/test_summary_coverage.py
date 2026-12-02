@@ -293,3 +293,53 @@ def test_a_list_marker_is_not_mistaken_for_the_end_of_a_sentence():
     full stop is usually the `6.` of a heading the model never finished."""
     assert _finished("It owns orders. It also handles 6. **Sear") == "It owns orders."
     assert _finished("Version 2. is live.") == "Version 2. is live."
+
+
+# --- what gets embedded ----------------------------------------------------
+def test_the_path_vocabulary_survives_a_long_summary():
+    """It was appended after the summary and the whole thing clipped, so on any service
+    whose summary ran past the budget it was cut off entirely. Measured on a real index:
+    3 characters of 400 surviving for one large service, 0 for another. The paths are
+    there precisely because the prose does not contain them."""
+    from mind1.enrich.enrich import EMBED_CHARS, EMBED_VOCAB_CHARS, _embed_text
+
+    obj = KnowledgeObject("service", "orders", "orders", None, "unknown", "static",
+                          "index", None, None, {})
+    vocab = " ".join(f"/v1/refunds/{i}" for i in range(60))
+    out = _embed_text(obj, "service", "A sentence. " * 400, vocab)
+
+    assert len(out) <= EMBED_CHARS
+    assert out.endswith(vocab[:EMBED_VOCAB_CHARS].rstrip())
+    assert "/v1/refunds/0" in out, "the vocabulary is what a path query matches on"
+
+
+def test_a_short_summary_still_gets_the_whole_budget():
+    from mind1.enrich.enrich import _embed_text
+
+    obj = KnowledgeObject("service", "orders", "orders", None, "unknown", "static",
+                          "index", None, None, {})
+    out = _embed_text(obj, "service", "It handles orders.", "/v1/orders")
+    assert "It handles orders." in out and "/v1/orders" in out
+
+
+def test_an_interface_keeps_its_method_path_and_handler():
+    """Those were appended after the summary too. An endpoint summary is short enough that
+    it never mattered, which is exactly why it would stop being true without a test."""
+    from mind1.enrich.enrich import _embed_text
+
+    obj = KnowledgeObject("interface", "orders:get-v1-orders", "GET /v1/orders",
+                          "lists orders", "unknown", "static", "adapter", None, None,
+                          {"method": "GET", "path": "/v1/orders", "handler": "list_orders"})
+    out = _embed_text(obj, "interface", "Lists every order.", "")
+    for want in ("GET /v1/orders", "list_orders", "Lists every order."):
+        assert want in out
+
+
+def test_the_prompt_asks_which_domain_the_service_serves():
+    """Two services in neighbouring domains both described themselves as 'healthcare order
+    management', because nothing asked them to say which domain. Search could not separate
+    them on anything but their most distinctive vocabulary."""
+    s = _service(routes=[("GET", "/orders")])
+    prompt, _, _, _ = _svc_ground(s.get("service:shop"), s, s)
+    assert "which business domain it serves" in prompt
+    assert "neighbouring domain" in prompt
