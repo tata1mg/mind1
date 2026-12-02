@@ -276,11 +276,25 @@ def resolve(knowledge: KnowledgeStore, rels: RelationshipStore, ctx: ContextStor
             for i, a in enumerate(ends_unknown):
                 for b in ends_unknown[i + 1:]:
                     shared_pairs.setdefault((a, b), set()).add(channel)
+    # Both ends are codebases up to here, because a channel is declared by an interface and
+    # an interface is filed under the code that serves it. An edge has to land on a node,
+    # and where a codebase is deployed several times the codebase is not one. Nothing in a
+    # queue declaration says which deployment handles it, which is the case `pick` resolves
+    # to the declared default -- the same answer the request-path pass gives when the
+    # caller's config names no deployment in particular.
+    #
+    # Emitting the bare codebase named a node that does not exist, so the edge was dropped
+    # by the validity filter below and the channel coupling vanished from the graph. It
+    # survived only for codebases whose default deployment happens to carry the repository
+    # name, which is most of them, which is why no small fixture caught it.
+    def node(codebase: str) -> str:
+        return f"service:{pick(codebase, '', set())}"
+
     for (a, b), chans in shared_pairs.items():
-        edges.append(Relationship(f"service:{a}", "shares_channel", f"service:{b}", SOURCE,
+        edges.append(Relationship(node(a), "shares_channel", node(b), SOURCE,
                                   {"channels": sorted(chans)[:20], "confidence": "direction-unknown"}))
     for (pslug, cslug), meta in async_pairs.items():
-        edges.append(Relationship(f"service:{pslug}", "publishes_to", f"service:{cslug}", SOURCE,
+        edges.append(Relationship(node(pslug), "publishes_to", node(cslug), SOURCE,
                                   {"channels": sorted(meta["channels"])[:20],
                                    "confidence": meta["confidence"]}))
 

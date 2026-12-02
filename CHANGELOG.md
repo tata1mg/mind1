@@ -49,15 +49,41 @@ The extra calls happen only for services past the threshold, only after the cont
 decided the service needs summarising, and never during grounding, which runs for every
 service on every run.
 
+### What a summary is searched on
+
+The path vocabulary carried alongside a summary was being truncated away. `_embed_text`
+appended it after the summary and clipped the result to the embedding budget, so for any
+service whose summary ran past that budget it was gone: measured at 3 characters of 400
+surviving on one large service and 0 on another. Those paths are collected precisely
+because the prose does not contain them. The pieces are now fitted rather than
+concatenated and clipped, so the short identifying fields and the vocabulary keep their
+room and the summary takes what is left, cut at a sentence.
+
+Nothing asked a service to say which domain it serves, so two services in neighbouring
+domains both described themselves as healthcare order management and search could separate
+them only on their most distinctive words. The prompt now asks for an opening sentence
+naming the kind of service and the domain, in terms that would tell it apart from a
+neighbour.
+
 ### Measured
 
-On one private fleet of 155 services with endpoints:
+On one private fleet of 196 repositories:
 
 - 33 services exceed the two-pass threshold; the largest has 1186 endpoints across 38 route
   families, of which 15 previously reached the prompt and all 38 now do.
 - Of the 21 services between 61 and 120 endpoints, every one now sees every HTTP method it
   serves; before, some saw two of five. Family coverage reached 100% for 20 of the 21, the
   exception covering 51 of 52.
+- Summarising eight services on both builds from identical endpoint summaries: 6 of 8 ended
+  mid-sentence before and 0 of 8 after, and the share of route families whose subject
+  matter reaches the summary went from 76% to 88%.
+- Two neighbouring services across five search queries: the query that had become nearly
+  tied recovered a clear margin, both queries whose separation had narrowed recovered it,
+  and one now separates better than before any of this work.
+
+A service whose own README does not name its domain stays hard to find, and no prompt can
+fix that without inventing words the source does not use. That is what `declared()` reads
+a README for.
 
 ### Upgrading
 
@@ -86,7 +112,20 @@ caller names a deployment in particular; this is declared rather than inferred f
 repository name, because a repository is not always deployed under its own name.
 
 An edge lands on one deployment, not all of them. The caller's host wins, then a config
-key of its own that names one, then the default.
+key of its own that names one, then the default. Queue edges resolve the same way: a
+channel is declared by an interface and interfaces are filed under the codebase, so both
+ends start out as a codebase and are narrowed to the declared default. Emitting the bare
+codebase named a node that does not exist and the edge was dropped, which cost 11 of 14
+shared-channel edges and 11 of 51 publish edges on one private fleet.
+
+Every response that names a service carries `codebase` when it differs from the service's
+own name; its absence means the two are the same. Group by codebase falling back to name
+for one entry per repository, which is what a blast-radius or ranking question wants: ten
+deployments of one repository are one place to edit, and nothing in their names reliably
+says so, since a repository is often deployed under a name of its own.
+`get_service_relationships` also tells a deployment what else runs its code, and
+`get_service_graph` reports declared groups as fact in `deployments_of_one_codebase`,
+leaving `likely_duplicate_deployments` to guess only at repositories that declare nothing.
 
 ### Config addresses resolved by a shared port
 
@@ -129,12 +168,24 @@ repository is now recorded as failed and the sweep continues.
 - On one private fleet, 5 of 28 declared ports were claimed by more than one service, one
   of them by eight.
 
+### Also
+
+- A large service whose routes all sit under one prefix is told how many endpoints were
+  left out of its prompt. The per-family census replaced `… and N more` and went quiet when
+  there was only one family, which was less than what it replaced.
+- Two error messages still called the command `fl`, missed by the 0.4.0 rename. A test now
+  greps for the old names on every run.
+
 ### Known limits
 
 - Every deployment owns every interface in the repository, so `list_interfaces` reports all
   of them for each. Narrowing routes per deployment is not built.
 - Outbound calls are shared between deployments for the same reason: one codebase, one set
-  of call sites.
+  of call sites. On a fleet where 49 of 196 repositories declare deployments this inflated
+  the raw edge count from 1779 to 3057; collapsed to codebase pairs it is 1779 to 1806, so
+  the duplication is verbosity rather than wrongness, and every response carries `codebase`
+  for collapsing it. Attributing an outbound call to the default deployment alone is the
+  alternative and is not built.
 
 ## 0.4.0
 

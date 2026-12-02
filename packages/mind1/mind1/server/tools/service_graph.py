@@ -40,8 +40,13 @@ def register(mcp, ctx: ServiceContext) -> None:
 
         `min_confidence` optionally filters weaker edges: "high" or "corroborated".
 
-        Check `likely_duplicate_deployments` before ranking: one repository checked out
-        several times appears as several services, which inflates raw counts.
+        One repository is often deployed several times under different names, and each
+        deployment is its own service here. A service carries `codebase` when it differs
+        from its own name; its absence means they are the same. For one entry per
+        repository, which is what a blast-radius or ranking question wants, group by
+        `codebase` falling back to `name`. `deployments_of_one_codebase` gives that grouping
+        directly for repositories that declare it, and `likely_duplicate_deployments` is a
+        guess at the ones that do not.
         """
         return ctx.relationships.graph(min_confidence)
 
@@ -72,7 +77,10 @@ def register(mcp, ctx: ServiceContext) -> None:
     def list_services() -> dict:
         """List every indexed microservice in this codebase, with interface and symbol
         counts. Use to discover what services exist before drilling in. For dependencies
-        between them, prefer get_service_graph, which returns the whole mesh at once."""
+        between them, prefer get_service_graph, which returns the whole mesh at once.
+
+        A service carries `codebase` when it differs from its own name, meaning several
+        deployments share one repository. Its absence means the two are the same."""
         return ctx.relationships.list_services()
 
     @mcp.tool()
@@ -93,5 +101,11 @@ def register(mcp, ctx: ServiceContext) -> None:
 
         `service_id` is fully-qualified (e.g. "service:orders"). Edges are derived
         deterministically from source and config, and each carries a confidence and the
-        evidence that produced it."""
+        evidence that produced it.
+
+        Each listed service carries `codebase` when it differs from its own name, because
+        several deployments of one repository are one place to change: group by `codebase`
+        falling back to `name` to count the repositories a change would touch. Where the
+        subject is itself one of several deployments, `deployments_of_this_codebase` names
+        the others."""
         return ctx.relationships.for_object(service_id)

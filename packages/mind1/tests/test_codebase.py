@@ -8,8 +8,12 @@ deployments.
 from __future__ import annotations
 
 from mind1.codebase import CODEBASE, codebase_of, interface_prefix, symbol_prefix
-from mind1.store.models import KnowledgeObject
+from mind1.store.models import KnowledgeObject, Relationship
 from mind1.store.sqlite import SqliteStore
+
+
+def _rel(frm: str, rel: str, to: str) -> Relationship:
+    return Relationship(frm, rel, to, "static", {"confidence": "high"})
 
 
 def _obj(store, gid: str, payload: dict | None = None) -> None:
@@ -113,3 +117,120 @@ def test_indexing_records_the_codebase(tmp_path):
     svc = store.get("service:orders")
     assert svc is not None
     assert svc.payload[CODEBASE] == "orders"
+
+
+# --- reading a deployment back to the repository it is made of -------------
+def _deployed(store, codebase: str, names: list, counts=(10, 3)) -> None:
+    """A codebase object plus one service node per deployment, as indexing writes them."""
+    _obj(store, f"codebase:{codebase}",
+         {"root": f"/repos/{codebase}", "deployments": names,
+          "symbol_count": counts[0], "interface_count": counts[1]})
+    for n in names:
+        _obj(store, f"service:{n}", {CODEBASE: codebase, "symbol_count": counts[0],
+                                     "interface_count": counts[1]})
+
+
+def test_a_caller_can_tell_which_repository_a_deployment_belongs_to():
+    """The answer to "what breaks if I change this" is a list of places to edit, and a
+    deployment is not one. Ten deployments of one repository are one edit. Without this the
+    only route from a name back to a repository is guessing at a shared prefix, which fails
+    exactly where it matters: a repository is routinely deployed under names that share
+    nothing with its own, as `falcon` is deployed here as `osprey` and `osprey_worker`."""
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _deployed(s, "falcon", ["osprey", "osprey_worker"])
+    _obj(s, "service:caller", {})
+    s.replace_edges("static", [], [_rel("service:osprey_worker", "calls",
+                                        "service:caller")])
+    s.commit()
+
+    up = RelationshipService(s, s).for_object("service:caller")["upstream"]
+
+    assert [u["name"] for u in up] == ["osprey_worker"]
+    assert up[0][CODEBASE] == "falcon", "nothing about the name says this"
+
+
+def test_the_codebase_is_left_out_when_it_is_the_name():
+    """Absence means they are the same, so a caller's rule is "codebase if present, else
+    name". Emitting it for every single-deployment service would be pure repetition on a
+    response that lists the whole fleet."""
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _obj(s, "service:orders", {CODEBASE: "orders"})
+    _obj(s, "service:caller", {})
+    s.replace_edges("static", [], [_rel("service:orders", "calls", "service:caller")])
+    s.commit()
+
+    up = RelationshipService(s, s).for_object("service:caller")["upstream"]
+    assert CODEBASE not in up[0]
+
+
+def test_a_deployment_is_told_what_else_runs_its_code():
+    """A caller holding one deployment is usually about to ask what else runs this code,
+    and the alternative is listing every service in the fleet to find out."""
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _deployed(s, "falcon", ["osprey", "osprey_worker"])
+    s.commit()
+
+    out = RelationshipService(s, s).for_object("service:osprey")
+    assert out[CODEBASE] == "falcon"
+    assert out["deployments_of_this_codebase"] == ["osprey", "osprey_worker"]
+
+
+def test_a_service_deployed_once_is_told_nothing_extra():
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _obj(s, "service:orders", {CODEBASE: "orders"})
+    s.commit()
+
+    out = RelationshipService(s, s).for_object("service:orders")
+    assert "deployments_of_this_codebase" not in out
+
+
+def test_list_services_carries_the_codebase():
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _deployed(s, "falcon", ["osprey", "osprey_worker"])
+    s.commit()
+
+    rows = {r["name"]: r for r in RelationshipService(s, s).list_services()["services"]}
+    assert rows["osprey"][CODEBASE] == "falcon"
+    assert rows["osprey_worker"][CODEBASE] == "falcon"
+
+
+def test_the_fleet_graph_groups_declared_deployments_as_fact_not_suspicion():
+    """`likely_duplicate_deployments` guesses from identical symbol and interface counts.
+    Declared deployments match that signature exactly, so without excluding them every
+    declared group would be reported a second time as a suspicion, which reads as though
+    mind1 does not know its own index."""
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _deployed(s, "falcon", ["osprey", "osprey_worker"])
+    s.commit()
+
+    g = RelationshipService(s, s).graph()
+
+    assert g["deployments_of_one_codebase"] == {
+        "falcon": ["service:osprey", "service:osprey_worker"]}
+    assert g["likely_duplicate_deployments"] == []
+    assert "Group by codebase" in g["note"]
+
+
+def test_the_guess_still_covers_repositories_that_declare_nothing():
+    from mind1.service.relationships import RelationshipService
+
+    s = SqliteStore(":memory:")
+    _obj(s, "service:shop_web", {"symbol_count": 9, "interface_count": 4})
+    _obj(s, "service:shop_worker", {"symbol_count": 9, "interface_count": 4})
+    s.commit()
+
+    g = RelationshipService(s, s).graph()
+    assert g["likely_duplicate_deployments"] == [["service:shop_web", "service:shop_worker"]]
+    assert "mind1.yaml" in g["note"]

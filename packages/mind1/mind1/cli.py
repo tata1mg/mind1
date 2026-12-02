@@ -304,7 +304,7 @@ def _cmd_index(args) -> int:
     if len(results) > 1:
         print(f"mind1 index: {len(results)} services from one repo (via manifest)")
     if stats is not None:
-        print("\nfl index: where the time went\n")
+        print("\nmind1 index: where the time went\n")
         print(stats.render(files=_count_sources(repo)))
     return 0
 
@@ -506,7 +506,7 @@ def _cmd_enrich(args) -> int:
                 # Hours of work may already be committed. A traceback buries both what was
                 # achieved and what to do about it.
                 eprog.done()
-                print(f"\nfl enrich: stopped — {exc}", file=sys.stderr)
+                print(f"\nmind1 enrich: stopped — {exc}", file=sys.stderr)
                 print("  Work already committed is kept; re-running resumes from there.",
                       file=sys.stderr)
                 return 2
