@@ -39,7 +39,18 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: changes nothing: every object still matches its stored hash, is skipped, and keeps the
 #: summary the old wording produced. Per kind, so improving the service prompt does not
 #: pay to regenerate every interface in the fleet.
+#:
+#: Version "1" contributes nothing to the hash, which is what makes that promise real: a
+#: kind still on its first prompt hashes exactly as it did before versioning existed, so
+#: adding this mechanism did not by itself invalidate every stored summary. On one private
+#: fleet that distinction is about fifteen thousand LLM calls.
 PROMPT_VERSION = {"interface": "1", "service": "3", "library": "3"}
+
+
+def _version_of(kind: str) -> list[str]:
+    """The version as a hash component, or nothing at all on version "1"."""
+    v = PROMPT_VERSION.get(kind, "1")
+    return [] if v == "1" else [v]
 #: Every kind, in the order they must run: a service's prompt reads its endpoints'
 #: summaries, so endpoints go first whatever order the caller listed them in.
 KINDS = ("interface", "service", "library")
@@ -471,7 +482,7 @@ def _svc_ground(obj, knowledge: KnowledgeStore, semantic=None):
              or " ".join(modules))
     # claims_hash is in the hash so that editing a README re-summarises that one service.
     return ("\n".join(prompt),
-            _hash(PROMPT_VERSION["service"], slug, *sorted(shape), *outbound, *queues,
+            _hash(*_version_of("service"), slug, *sorted(shape), *outbound, *queues,
                   *dependents, *_names(exported), claims_hash),
             vocab, plan)
 
@@ -509,7 +520,7 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
     # Module names are the vocabulary a summary will not fully contain, so they ride along
     # in the embedded text the way endpoint paths do for a service.
     return ("\n".join(prompt),
-            _hash(PROMPT_VERSION["library"], slug, *_names(exported), claims_hash),
+            _hash(*_version_of("library"), slug, *_names(exported), claims_hash),
             " ".join(modules), None)
 
 
@@ -522,7 +533,11 @@ def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic):
     """
     if kind == "interface":
         prompt, chash, vocab = _iface_ground(obj)
-        return prompt, _hash(PROMPT_VERSION["interface"], chash), vocab, None
+        # Passed through rather than re-hashed. `_hash` of a hash is a different hash, so
+        # wrapping it unconditionally would invalidate every stored endpoint summary to
+        # record that the endpoint prompt had not changed.
+        version = _version_of("interface")
+        return prompt, (_hash(*version, chash) if version else chash), vocab, None
     if kind == "library":
         return _lib_ground(obj, knowledge)
     return _svc_ground(obj, knowledge, semantic)

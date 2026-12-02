@@ -271,3 +271,44 @@ def test_a_shared_channel_edge_lands_on_a_deployment_too(tmp_path):
               if e.relationship == "shares_channel"]
     assert shared == [("service:billing", "service:routing_api")]
     assert s.get("service:routing") is None, "the codebase is not a node, and was the bug"
+
+
+def test_declaring_deployments_removes_the_node_the_repository_used_to_be(tmp_path):
+    """Indexing upserts and never deletes, so a repository indexed once and then given
+    deployments left `service:<slug>` behind: a node nothing deploys, keeping its edges and
+    answering as a live service. It survives only where the repository name is not itself a
+    deployment name, which is why it is easy to miss."""
+    from mind1.indexing import index_repo
+
+    store = SqliteStore(str(tmp_path / "x.db"))
+    repo = _repo(tmp_path)
+    index_repo(repo, store)                       # first: no manifest deployments yet
+    assert store.get("service:routing") is None
+
+    # indexed once under its own name, the way a fleet already is
+    plain = tmp_path / "plain"
+    (plain / "app").mkdir(parents=True)
+    (plain / "app" / "main.py").write_text("def h():\n    return 1\n")
+    index_repo(plain, store)
+    assert store.get("service:plain") is not None
+
+    (plain / "mind1.json").write_text(json.dumps({"deployments": [
+        {"name": "plain_api", "default": True}, {"name": "plain_worker"}]}))
+    index_repo(plain, store)
+
+    assert store.get("service:plain") is None, "the node nothing deploys is gone"
+    assert store.get("service:plain_api") is not None
+    assert store.get("codebase:plain") is not None
+
+
+def test_a_deployment_named_after_the_repository_is_not_removed(tmp_path):
+    """The common case: one deployment carries the repository's own name, and that node is
+    the deployment rather than a leftover."""
+    from mind1.indexing import index_repo
+
+    store = SqliteStore(str(tmp_path / "x.db"))
+    repo = _repo(tmp_path, {"deployments": [{"name": "routing", "default": True},
+                                            {"name": "routing_worker"}]})
+    index_repo(repo, store)
+    assert store.get("service:routing") is not None
+    assert store.get("service:routing_worker") is not None

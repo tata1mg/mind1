@@ -207,6 +207,15 @@ def _load_deployments(slug, root, spec, common: dict, store: SqliteStore) -> Non
         payload={"root": str(root), "symbol_count": common.get("symbol_count", 0),
                  "interface_count": common.get("interface_count", 0),
                  "deployments": [d.name for d in spec.deployments]}))
+    # A repository that gains deployments after being indexed once leaves a node behind:
+    # indexing upserts and never deletes, so `service:<slug>` from the earlier run stays in
+    # the store beside the deployments, keeps its edges, and answers as a live service that
+    # nothing deploys. It survives only where the repository name is not itself a
+    # deployment name, which is why it is easy to miss. This is the same removal
+    # `mind1 forget` performs, scoped to the one id.
+    if slug not in {d.name for d in spec.deployments}:
+        store.delete_scope([f"service:{slug}"], [])
+
     for d in spec.deployments:
         store.upsert_object(KnowledgeObject(
             object_type="service", object_id=d.name, name=d.name, summary=None,

@@ -95,7 +95,20 @@ Service and library summaries are regenerated once on the next `mind1 enrich`, b
 prompts changed. Prompt wording is not part of the content hash, so a per-kind prompt version
 was added to it; without that, rewording a prompt changed nothing and every object kept the
 summary the old wording produced. Interface summaries are not affected and are not
-regenerated.
+regenerated: a kind still on its first prompt hashes exactly as it did before versioning
+existed, which on one private fleet is the difference between a few hundred LLM calls and
+about fifteen thousand.
+
+An existing index does not need rebuilding. `codebase` is read with a fallback, so an index
+built before it existed resolves unchanged, and the config and port fix applies on the next
+`mind1 resolve` alone. Only a repository that declares `deployments` needs re-indexing, and
+only that repository: its deployments are written at index time.
+
+Re-indexing such a repository also removes the node it used to be. Indexing upserts and
+never deletes, so a repository indexed once and then given deployments left `service:<slug>`
+behind beside its deployments, keeping its edges and answering as a live service that
+nothing deploys. It survived only where the repository name was not itself a deployment
+name, which is most of why it was easy to miss.
 
 ### One repository, several deployments
 
