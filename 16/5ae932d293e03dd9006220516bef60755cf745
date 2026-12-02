@@ -1,0 +1,20 @@
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_a93bf3d29d1a40 52-67,70,77-86,115-119,171-177
+  s_d5ea2fae8a9c21::t_694a1136f2e0ce 178,184-188
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "165ae932d293e03dd9006220516bef60755cf745",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
