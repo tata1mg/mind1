@@ -365,7 +365,7 @@ class SqliteStore(ContextStore, KnowledgeStore, RelationshipStore, SemanticStore
 
         Not on ContextStore: producers clear one scope before re-inserting it, which
         `delete_objects_by_id_prefix` already covers. This is the maintenance operation
-        behind `fl forget`, and it has to reach the enrichment table, which has no foreign
+        behind `mind1 forget`, and it has to reach the enrichment table, which has no foreign
         key and so cascades nothing. Edges do cascade, from both ends.
 
         Exact ids are not expressible as prefixes. `service:cart` as a prefix would also

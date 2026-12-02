@@ -134,3 +134,22 @@ def test_non_git_directory_is_indexed_without_a_sha(tmp_path, monkeypatch):
     indexing.index_repo(tmp_path / "plain", st, slug="plain")
     assert st.repo_shas() == {}
     assert st.get_meta("build_id")
+
+
+def test_no_source_string_still_names_the_old_command():
+    """The rename left `fl enrich` and `fl index` in user-facing output, found a year later
+    by reading an error message during an unrelated run. A name in a message nobody reads
+    on a good day is exactly what a grep-once rename misses, so this greps on every run.
+    """
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "mind1"
+    stale = re.compile(r"\bfl[- ](?:index|enrich|forget|doctor|serve|resolve|check|pin|"
+                       r"symbols|callgraph|export-graph)\b|fleetlens", re.I)
+    hits = []
+    for path in sorted(root.rglob("*.py")):
+        for n, line in enumerate(path.read_text().splitlines(), 1):
+            if stale.search(line):
+                hits.append(f"{path.relative_to(root)}:{n}: {line.strip()}")
+    assert not hits, "the old command name survives in:\n  " + "\n  ".join(hits)
