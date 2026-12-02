@@ -337,17 +337,18 @@ class SqliteStore(ContextStore, KnowledgeStore, RelationshipStore, SemanticStore
         )
 
     def service_summaries(self) -> list:
-        """(id, name, interface_count, symbol_count) for every service.
+        """(id, name, interface_count, symbol_count, codebase) for every service.
 
         The counts live in each row's JSON payload. Reading them through `list_objects`
         meant building an object and parsing a payload per service in Python; letting
-        SQLite pull the two fields it needs does the same work in C and returns four
-        columns instead of a document.
+        SQLite pull the fields it needs does the same work in C and returns columns
+        instead of a document.
         """
         return self._conn.execute(
             "SELECT id, name, "
             "       COALESCE(json_extract(payload, '$.interface_count'), 0), "
-            "       COALESCE(json_extract(payload, '$.symbol_count'), 0) "
+            "       COALESCE(json_extract(payload, '$.symbol_count'), 0), "
+            "       json_extract(payload, '$.codebase') "
             "FROM knowledge_objects WHERE object_type = 'service' ORDER BY id;"
         ).fetchall()
 

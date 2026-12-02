@@ -88,6 +88,15 @@ repository name, because a repository is not always deployed under its own name.
 An edge lands on one deployment, not all of them. The caller's host wins, then a config
 key of its own that names one, then the default.
 
+Every response that names a service carries `codebase` when it differs from the service's
+own name; its absence means the two are the same. Group by codebase falling back to name
+for one entry per repository, which is what a blast-radius or ranking question wants: ten
+deployments of one repository are one place to edit, and nothing in their names reliably
+says so, since a repository is often deployed under a name of its own.
+`get_service_relationships` also tells a deployment what else runs its code, and
+`get_service_graph` reports declared groups as fact in `deployments_of_one_codebase`,
+leaving `likely_duplicate_deployments` to guess only at repositories that declare nothing.
+
 ### Config addresses resolved by a shared port
 
 A config value of the form `localhost:<port>` was resolved by matching the port against
