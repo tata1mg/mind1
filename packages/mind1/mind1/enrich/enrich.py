@@ -310,8 +310,11 @@ def _census(ifaces: list, limit: int) -> str:
     the size of, and makes the omission visible to anyone reading the prompt back.
     """
     counts = {f: len(g) for f, g in _by_family(ifaces).items()}
-    if len(counts) < 2:
+    if not counts:
         return ""
+    # A service whose routes all sit under one prefix still needs accounting for. Going
+    # quiet here dropped it below what the old `… and N more` managed: the model was shown
+    # sixty endpoints out of a hundred and told nothing about the rest.
     ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
     shown = ", ".join(f"/{f} {n}" for f, n in ranked)
     more = len(counts) - len(ranked)

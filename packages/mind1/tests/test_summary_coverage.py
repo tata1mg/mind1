@@ -192,8 +192,18 @@ def test_the_census_names_families_that_were_not_shown():
         assert f"/{family} 30" in line
 
 
-def test_the_census_is_quiet_when_there_is_only_one_family():
+def test_the_census_is_quiet_only_when_there_is_nothing_to_account_for():
     assert _census([], 10) == ""
+
+
+def test_a_single_family_service_is_still_told_what_was_left_out():
+    """Going quiet for one family dropped below what `… and N more` managed: the model saw
+    sixty endpoints out of a hundred and was told nothing about the rest. Caught on a real
+    index, where it was the one truncated service with no accounting line."""
+    s = _service(routes=_wide(n_per_family=80, families=("orders",)))
+    prompt, _, _, _ = _svc_ground(s.get("service:shop"), s, s)
+    line = next(ln for ln in prompt.splitlines() if "by family" in ln)
+    assert "/orders 80" in line
 
 
 def test_a_change_outside_the_shown_endpoints_still_re_summarises():
