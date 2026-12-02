@@ -219,7 +219,7 @@ def test_service_grounding_does_not_scan_every_interface_in_the_fleet():
         return real(kind, *a, **kw)
 
     store.list_objects = counted
-    prompt, _, _vocab = _svc_ground(store.get("service:orders"), store)
+    prompt, _, _vocab, _plan = _svc_ground(store.get("service:orders"), store)
 
     assert scans["n"] == 0                      # no full scan at all
     assert "/orders/0" in prompt                # and it still found this service's paths
@@ -463,7 +463,7 @@ def test_a_service_with_no_endpoints_is_grounded_in_its_exported_code():
     for name in ("CircuitBreaker", "retry_with_backoff", "_private_helper"):
         s.upsert_object(_symbol("retrylib", "retrylib/resilience.py", name))
     s.commit()
-    prompt, _, vocab = _svc_ground(s.get("service:retrylib"), s, s)
+    prompt, _, vocab, _plan = _svc_ground(s.get("service:retrylib"), s, s)
     assert "public surface is the code it exports" in prompt
     assert "CircuitBreaker" in prompt and "retry_with_backoff" in prompt
     assert "(none discovered)" not in prompt
@@ -479,7 +479,7 @@ def test_endpoints_still_win_when_a_service_has_them():
     s = _store_with_ifaces()
     s.upsert_object(_symbol("shop", "shop/util.py", "helper"))
     s.commit()
-    prompt, _, _ = _svc_ground(s.get("service:shop"), s, s)
+    prompt, _, _, _plan = _svc_ground(s.get("service:shop"), s, s)
     assert "Endpoints it exposes:" in prompt
     assert "public surface is the code it exports" not in prompt
 
@@ -491,12 +491,12 @@ def test_readme_is_included_and_changes_the_content_hash(tmp_path):
     s = _store_with_ifaces()
     s.upsert_object(_svc("shop", str(tmp_path)))
     s.commit()
-    prompt, h1, _ = _svc_ground(s.get("service:shop"), s, s)
+    prompt, h1, _, _plan = _svc_ground(s.get("service:shop"), s, s)
     assert "pharmacy order ledger" in prompt
     assert "Declared purpose" in prompt
 
     (tmp_path / "README.md").write_text("# Shop\n\nOwns the loyalty points ledger.\n")
-    _, h2, _ = _svc_ground(s.get("service:shop"), s, s)
+    _, h2, _, _plan = _svc_ground(s.get("service:shop"), s, s)
     assert h2 != h1, "editing a README must re-summarise that service"
 
 
@@ -506,7 +506,7 @@ def test_grounding_survives_a_root_that_is_not_there():
     s = _store_with_ifaces()
     s.upsert_object(_svc("shop", "/definitely/not/here"))
     s.commit()
-    prompt, _, _ = _svc_ground(s.get("service:shop"), s, s)
+    prompt, _, _, _plan = _svc_ground(s.get("service:shop"), s, s)
     assert "Declared purpose" not in prompt
     assert "Endpoints it exposes:" in prompt
 
@@ -522,7 +522,7 @@ def test_dependents_are_named():
                     [Relationship("service:checkout", "calls", "service:shop",
                                   "resolver", {})])
     s.commit()
-    prompt, _, _ = _svc_ground(s.get("service:shop"), s, s)
+    prompt, _, _, _plan = _svc_ground(s.get("service:shop"), s, s)
     assert "Depended on by: checkout" in prompt
 
 
@@ -553,7 +553,7 @@ def test_a_library_is_grounded_in_its_readme_and_exported_code(tmp_path):
     for name in ("CircuitBreaker", "retry_with_backoff", "_private_helper"):
         s.upsert_object(_symbol("retrylib", "retrylib/resilience.py", name))
     s.commit()
-    prompt, _, vocab = _lib_ground(s.get("library:retrylib"), s)
+    prompt, _, vocab, _plan = _lib_ground(s.get("library:retrylib"), s)
     assert prompt.startswith("Library: retrylib")
     assert "Retries flaky network calls" in prompt and "Declared purpose" in prompt
     assert "CircuitBreaker" in prompt and "retry_with_backoff" in prompt
@@ -567,10 +567,10 @@ def test_adding_a_public_symbol_re_summarises_a_library():
     from mind1.enrich.enrich import _lib_ground
 
     s = _store_with_libs()
-    _, h1, _ = _lib_ground(s.get("library:mailer"), s)
+    _, h1, _, _plan = _lib_ground(s.get("library:mailer"), s)
     s.upsert_object(_symbol("mailer", "mailer/email/sms.py", "send_sms"))
     s.commit()
-    _, h2, _ = _lib_ground(s.get("library:mailer"), s)
+    _, h2, _, _plan = _lib_ground(s.get("library:mailer"), s)
     assert h2 != h1
 
 
@@ -584,11 +584,11 @@ def test_renaming_a_public_symbol_re_summarises_a_service_without_routes():
     s.upsert_object(_svc("worker"))
     s.upsert_object(_symbol("worker", "worker/jobs.py", "reconcile"))
     s.commit()
-    _, h1, _ = _svc_ground(s.get("service:worker"), s, s)
+    _, h1, _, _plan = _svc_ground(s.get("service:worker"), s, s)
     s.delete_objects_by_id_prefix("code_symbol:worker:")
     s.upsert_object(_symbol("worker", "worker/jobs.py", "expire_carts"))
     s.commit()
-    _, h2, _ = _svc_ground(s.get("service:worker"), s, s)
+    _, h2, _, _plan = _svc_ground(s.get("service:worker"), s, s)
     assert h2 != h1
 
 

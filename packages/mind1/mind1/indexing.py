@@ -21,6 +21,7 @@ from .adapters.outbound import discover_outbound as _py_outbound
 from .adapters.ruby_outbound import discover_outbound as _rb_outbound
 from .adapters.ts_outbound import discover_outbound as _ts_outbound
 from .callgraph import cli as cg_cli
+from .codebase import CODEBASE
 from .loaders import callgraph as cg_loader
 from .loaders import interfaces as iface_loader
 from .manifest import (
@@ -186,6 +187,44 @@ def _extract_service(repo: Path, spec: ServiceSpec, *, default_language: str = "
             "language": language, "call_graph_ok": call_graph_ok}
 
 
+def _load_deployments(slug, root, spec, common: dict, store: SqliteStore) -> None:
+    """Write one codebase object and one service node per declared deployment.
+
+    The code was indexed once, under `slug`, so the symbols and interfaces already in the
+    store belong to the codebase rather than to any one deployment. The codebase gets an
+    object of its own because `get_source` resolves a symbol's slug to a root, and with
+    deployments that slug names no service.
+
+    Every deployment carries the same payload for now. Narrowing which routes and queues
+    each one owns is the harder half of #12 and needs a path selector; until then a
+    deployment over-reports its interfaces, which is what one node owning everything
+    already did.
+    """
+    store.upsert_object(KnowledgeObject(
+        object_type="codebase", object_id=slug, name=slug, summary=None, version="unknown",
+        source="static", generation_strategy="index", last_generated_at=None,
+        embed_text=None,
+        payload={"root": str(root), "symbol_count": common.get("symbol_count", 0),
+                 "interface_count": common.get("interface_count", 0),
+                 "deployments": [d.name for d in spec.deployments]}))
+    # A repository that gains deployments after being indexed once leaves a node behind:
+    # indexing upserts and never deletes, so `service:<slug>` from the earlier run stays in
+    # the store beside the deployments, keeps its edges, and answers as a live service that
+    # nothing deploys. It survives only where the repository name is not itself a
+    # deployment name, which is why it is easy to miss. This is the same removal
+    # `mind1 forget` performs, scoped to the one id.
+    if slug not in {d.name for d in spec.deployments}:
+        store.delete_scope([f"service:{slug}"], [])
+
+    for d in spec.deployments:
+        store.upsert_object(KnowledgeObject(
+            object_type="service", object_id=d.name, name=d.name, summary=None,
+            version="unknown", source="static", generation_strategy="index",
+            last_generated_at=None, embed_text=None,
+            payload={**common, CODEBASE: slug, "aliases": list(d.aliases),
+                     "default_deployment": bool(d.default)}))
+
+
 def _load_service(x: dict, store: SqliteStore, *, llm=None, progress=None, stats=None) -> dict:
     """Write one extracted service into the store. Serial by design; milliseconds."""
     tick = stats.step if stats is not None else _noop_step
@@ -208,26 +247,34 @@ def _load_service(x: dict, store: SqliteStore, *, llm=None, progress=None, stats
             object_type="library", object_id=slug, name=slug, summary=None,
             version="unknown", source="static", generation_strategy="index",
             last_generated_at=None, embed_text=None,
-            payload={"symbol_count": summary["nodes"], "root": str(root)}))
+            payload={"symbol_count": summary["nodes"], "root": str(root),
+                     CODEBASE: slug}))
         store.commit()
         summary.update(slug=slug, library=True, interfaces=0, outbound=0,
                        host_bindings=0, skipped=0,
                        call_graph="ok" if x["call_graph_ok"] else "unavailable")
         return summary
 
-    store.upsert_object(KnowledgeObject(
-        object_type="service", object_id=slug, name=slug, summary=None, version="unknown",
-        source="static", generation_strategy="index", last_generated_at=None, embed_text=None,
-        payload={"symbol_count": summary["nodes"],
-                 "interface_count": iface_summary.get("interfaces", 0),
-                 "outbound": x["outbound"], "host_bindings": x["host_bindings"],
-                 "declared_hosts": dict(spec.hosts or {}), "identity": x["identity"],
-                 "root": str(root), "skipped": x["skipped"],
-                 "dependencies": x.get("dependencies", []),
-                 # Declared: the one value that picked the SCIP indexer. Observed: what
-                 # the files say, which is what a rule scoped to a language matches on.
-                 "language": x.get("language", "auto"),
-                 "languages": x.get("languages", [])}))
+    common = {"symbol_count": summary["nodes"],
+              "interface_count": iface_summary.get("interfaces", 0),
+              # Which indexed code this node is made of. The same string for a
+              # repository deployed once; see mind1.codebase.
+              CODEBASE: slug,
+              "outbound": x["outbound"], "host_bindings": x["host_bindings"],
+              "declared_hosts": dict(spec.hosts or {}), "identity": x["identity"],
+              "root": str(root), "skipped": x["skipped"],
+              "dependencies": x.get("dependencies", []),
+              # Declared: the one value that picked the SCIP indexer. Observed: what
+              # the files say, which is what a rule scoped to a language matches on.
+              "language": x.get("language", "auto"),
+              "languages": x.get("languages", [])}
+    if spec.deployments:
+        _load_deployments(slug, root, spec, common, store)
+    else:
+        store.upsert_object(KnowledgeObject(
+            object_type="service", object_id=slug, name=slug, summary=None,
+            version="unknown", source="static", generation_strategy="index",
+            last_generated_at=None, embed_text=None, payload=common))
     store.commit()
 
     summary["slug"] = slug
@@ -314,10 +361,31 @@ def index_all(base_dir: Path, store: SqliteStore, *, language: str = "auto", llm
     # Rulebooks are collected across the whole sweep and ingested once at the end. A sweep
     # has seen every rulebook there is, so it is the only caller entitled to withdraw a rule
     # that has disappeared.
-    books = [root for repo in repos for root in guidance_roots(repo)]
+    def _roots(repo: Path) -> list:
+        """Rulebooks a repo declares, or none if its manifest cannot be read.
+
+        Reading the manifest here, outside the per-repo guard below, made a single
+        unparseable manifest abort the whole sweep before any repository was indexed --
+        the opposite of the resilience this function promises. A repo whose manifest is
+        broken is recorded as failed by the loop, which is where that belongs. The CLI
+        validates every manifest before this runs (`check.preflight`), so reaching this
+        means the caller asked to sweep anyway.
+        """
+        try:
+            return guidance_roots(repo)
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _indexable(repo: Path) -> bool:
+        try:
+            return bool(resolve_services(repo))
+        except Exception:  # noqa: BLE001
+            return True   # let the loop index it, fail, and report why
+
+    books = [root for repo in repos for root in _roots(repo)]
     # A repo that declares only rules has nothing to index, so counting it among the repos
     # considered would report a rulebook as a repository the sweep failed to index.
-    rulebooks_only = [d for d in repos if guidance_roots(d) and not resolve_services(d)]
+    rulebooks_only = [d for d in repos if _roots(d) and not _indexable(d)]
     repos = [d for d in repos if d not in rulebooks_only]
 
     def extract(repo: Path) -> tuple:

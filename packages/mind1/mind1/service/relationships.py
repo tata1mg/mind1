@@ -3,7 +3,23 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..codebase import CODEBASE, codebase_of, interface_prefix
 from ..store.base import KnowledgeStore, RelationshipStore
+
+
+#: Rule for every response that names services: `codebase` appears only when it differs
+#: from the service's own name, and its absence means the two are the same. A caller
+#: grouping by "codebase if present, else name" gets one entry per repository without
+#: special-casing anything.
+#:
+#: It is carried because the answer to "what breaks if I change this" is a list of places
+#: to edit, and a deployment is not one of those: ten deployments of one repository are one
+#: edit. Without the field the only route from a name back to a repository is guessing at a
+#: shared prefix, and that guess is wrong exactly where it matters, since a repository is
+#: often deployed under a name that has nothing to do with its own.
+def _codebase(payload: dict, name: str) -> dict:
+    cb = (payload or {}).get(CODEBASE)
+    return {CODEBASE: cb} if cb and cb != name else {}
 
 
 class RelationshipService:
@@ -19,13 +35,15 @@ class RelationshipService:
         if summaries is not None:
             rows = summaries()
             return {"status": "ok", "count": len(rows),
-                    "services": [{"id": i, "name": n, "interfaces": ifaces, "symbols": syms}
-                                 for i, n, ifaces, syms in rows]}
+                    "services": [{"id": i, "name": n, "interfaces": ifaces, "symbols": syms,
+                                  **({CODEBASE: cb} if cb and cb != n else {})}
+                                 for i, n, ifaces, syms, cb in rows]}
         objs = self.knowledge.list_objects("service")
         return {"status": "ok", "count": len(objs),
                 "services": [{"id": o.id, "name": o.name,
                               "interfaces": o.payload.get("interface_count", 0),
-                              "symbols": o.payload.get("symbol_count", 0)} for o in objs]}
+                              "symbols": o.payload.get("symbol_count", 0),
+                              **_codebase(o.payload, o.name)} for o in objs]}
 
     def graph(self, min_confidence: str = "") -> dict[str, Any]:
         """The whole service mesh in one response: every service and every edge.
@@ -65,11 +83,27 @@ class RelationshipService:
             inbound[e["to"]] = inbound.get(e["to"], 0) + 1
         # Teams routinely check the same repository out several times to deploy it as a web
         # service and a worker. Those appear here as separate services, so raw fan-in counts
-        # double-count them. Identical symbol AND interface counts is a strong signal of the
-        # same codebase, and saying so is better than letting a caller rank on inflated
-        # numbers. Declare the grouping explicitly in mind1.yaml to remove the ambiguity.
+        # double-count them.
+        #
+        # Where the repository declares its deployments the grouping is a fact and is
+        # reported as one. The guess below then covers only what is left, which is what it
+        # was always for: it reads identical symbol AND interface counts as a strong signal
+        # of one codebase. Running it over declared deployments as well would report every
+        # declared group a second time as a suspicion, which reads as though mind1 does not
+        # know its own index.
+        declared: dict = {}
+        for o in svcs:
+            cb = (o.payload or {}).get(CODEBASE)
+            if cb and cb != o.name:
+                declared.setdefault(cb, []).append(o.id)
+        for o in svcs:
+            cb = (o.payload or {}).get(CODEBASE)
+            if cb in declared and o.id not in declared[cb]:
+                declared[cb].append(o.id)
         groups: dict = {}
         for o in svcs:
+            if (o.payload or {}).get(CODEBASE) in declared:
+                continue
             sig = (o.payload.get("symbol_count", 0), o.payload.get("interface_count", 0))
             if sig != (0, 0):
                 groups.setdefault(sig, []).append(o.id)
@@ -78,16 +112,24 @@ class RelationshipService:
         return {
             "status": "ok",
             "service_count": len(svcs), "edge_count": len(edges),
+            "deployments_of_one_codebase": {k: sorted(v) for k, v in sorted(declared.items())},
             "likely_duplicate_deployments": dupes,
-            "note": ("Services in likely_duplicate_deployments share a symbol and interface "
-                     "count, so they are probably one codebase deployed more than once. "
-                     "Counts below treat each as separate; collapse them before ranking."
-                     ) if dupes else "",
+            "note": " ".join(filter(None, [
+                ("Each service carries `codebase` when it differs from its own name. Group "
+                 "by codebase, falling back to name, for one entry per repository: counts "
+                 "below treat every deployment as separate, and a repository deployed ten "
+                 "times would otherwise rank ten times."
+                 ) if declared else "",
+                ("Services in likely_duplicate_deployments share a symbol and interface "
+                 "count, so they are probably one codebase deployed more than once. Declare "
+                 "`deployments` in mind1.yaml to turn that guess into a fact."
+                 ) if dupes else ""])),
             "services": [{"id": o.id, "name": o.name,
                           "interfaces": o.payload.get("interface_count", 0),
                           "symbols": o.payload.get("symbol_count", 0),
                           "depends_on_count": outbound.get(o.id, 0),
-                          "depended_on_by_count": inbound.get(o.id, 0)} for o in svcs],
+                          "depended_on_by_count": inbound.get(o.id, 0),
+                          **_codebase(o.payload, o.name)} for o in svcs],
             "edges": sorted(edges, key=lambda r: (r["from"], r["to"])),
         }
 
@@ -100,7 +142,9 @@ class RelationshipService:
             if hits:
                 resp["did_you_mean"] = hits
             return resp
-        prefix = f"interface:{svc.object_id}:"
+        # Interfaces are filed under the codebase, which for a repository deployed once
+        # is the service's own slug. See mind1.codebase.
+        prefix = interface_prefix(codebase_of(self.knowledge, svc.object_id))
         # Ids are `<type>:<slug>:<rest>`, so one service's interfaces are a contiguous run
         # on the primary key. Scanning every interface in the fleet and filtering in Python
         # took 111ms to return a single row.
@@ -130,7 +174,8 @@ class RelationshipService:
             o = neighbors.get(nid)
             out = {"id": nid, "type": o.object_type if o else None,
                    "name": o.name if o else None, "relationship": e.relationship,
-                   "source": e.source}
+                   "source": e.source,
+                   **(_codebase(o.payload, o.name) if o else {})}
             if e.metadata:
                 out["metadata"] = e.metadata
             return out
@@ -144,6 +189,18 @@ class RelationshipService:
                 resp["did_you_mean"] = hits
             return resp
 
-        return {"status": "ok", "id": object_id,
-                "downstream": [card(e.to_id, e) for e in edges if e.from_id == object_id],
-                "upstream": [card(e.from_id, e) for e in edges if e.to_id == object_id]}
+        me = self.knowledge.get(object_id)
+        resp: dict[str, Any] = {"status": "ok", "id": object_id}
+        # The subject gets its siblings outright rather than only its codebase name. A
+        # caller holding one deployment is usually about to ask what else runs this code,
+        # and the alternative is listing every service in the fleet to find out.
+        cb = (me.payload or {}).get(CODEBASE) if me else None
+        if cb:
+            home = self.knowledge.get(f"codebase:{cb}")
+            siblings = sorted((home.payload or {}).get("deployments") or []) if home else []
+            if len(siblings) > 1 or cb != me.name:
+                resp[CODEBASE] = cb
+                resp["deployments_of_this_codebase"] = siblings
+        resp["downstream"] = [card(e.to_id, e) for e in edges if e.from_id == object_id]
+        resp["upstream"] = [card(e.from_id, e) for e in edges if e.to_id == object_id]
+        return resp

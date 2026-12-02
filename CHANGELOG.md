@@ -1,5 +1,209 @@
 # Changelog
 
+## 0.5.0
+
+One repository can be deployed under several names, manifests are validated before anything
+is indexed, and a service summary now describes the whole service.
+
+The minor moves rather than the patch: `index-all` now refuses to sweep past a broken
+manifest, which is a change of policy for anyone whose sweep has been tolerating one. Not
+1.0.0, for the same reason as last time: nothing here commits to a stable API.
+
+### Service summaries cover the whole service
+
+Three separate defects meant a summary described part of a service and read as though it
+described all of it.
+
+**Answers were stored cut off.** The service budget was 350 tokens and the prompt asked for
+an exhaustive list of responsibilities, so the model began an enumeration it could not
+finish and the stored text ended mid-sentence. Nothing noticed: `complete()` returned a bare
+string and discarded the reason the model stopped. Providers now report it, a cut-off answer
+is trimmed to its last complete sentence, and the run says how many were trimmed. The
+service budget is 900 tokens and the library budget 500, and both prompts now ask for
+continuous prose rather than headed lists, which spent the budget on structure.
+
+Trimming is careful about one thing in particular: a full stop after a digit is a list
+marker, not a sentence ending. These are exactly the answers cut off partway through an
+enumeration, so the last full stop in the text is usually the `6.` of a heading the model
+never finished.
+
+**Endpoints were selected in storage order.** Interfaces arrive in primary-key order and an
+id is `interface:<codebase>:<method>-<path>`, so the first 60 were sorted by HTTP method and
+then by path. A large service handed its summariser every `DELETE` it owned, then `GET`s
+until the budget ran out, and no `POST` or `PUT` at all. Selection now round-robins across
+route families *and* methods, so both are represented before any group gets a second slot.
+
+The prompt also carries a count for every family, including those with no endpoint shown.
+What it said before was `… and N more`, which tells a model something is missing but not
+what, so it described what it saw and implied that was everything.
+
+**The content hash covered only the shown endpoints**, so on a large service a change
+outside that window left the hash identical and the service was never re-summarised. It now
+covers all of them.
+
+### Two passes for the largest services
+
+Above `MIND1_SUMMARY_FAMILY_THRESHOLD` endpoints (default 120) no sample of endpoints
+describes the surface. Each route family is summarised first, and the service summary is
+written from those family summaries rather than from raw endpoints. This is the same move
+that makes service summaries work at all: interfaces are summarised before services so the
+model condenses rather than invents.
+
+The extra calls happen only for services past the threshold, only after the content hash has
+decided the service needs summarising, and never during grounding, which runs for every
+service on every run.
+
+### What a summary is searched on
+
+The path vocabulary carried alongside a summary was being truncated away. `_embed_text`
+appended it after the summary and clipped the result to the embedding budget, so for any
+service whose summary ran past that budget it was gone: measured at 3 characters of 400
+surviving on one large service and 0 on another. Those paths are collected precisely
+because the prose does not contain them. The pieces are now fitted rather than
+concatenated and clipped, so the short identifying fields and the vocabulary keep their
+room and the summary takes what is left, cut at a sentence.
+
+Nothing asked a service to say which domain it serves, so two services in neighbouring
+domains both described themselves as healthcare order management and search could separate
+them only on their most distinctive words. The prompt now asks for an opening sentence
+naming the kind of service and the domain, in terms that would tell it apart from a
+neighbour.
+
+### Measured
+
+On one private fleet of 196 repositories:
+
+- 33 services exceed the two-pass threshold; the largest has 1186 endpoints across 38 route
+  families, of which 15 previously reached the prompt and all 38 now do.
+- Of the 21 services between 61 and 120 endpoints, every one now sees every HTTP method it
+  serves; before, some saw two of five. Family coverage reached 100% for 20 of the 21, the
+  exception covering 51 of 52.
+- Summarising eight services on both builds from identical endpoint summaries: 6 of 8 ended
+  mid-sentence before and 0 of 8 after, and the share of route families whose subject
+  matter reaches the summary went from 76% to 88%.
+- Two neighbouring services across five search queries: the query that had become nearly
+  tied recovered a clear margin, both queries whose separation had narrowed recovered it,
+  and one now separates better than before any of this work.
+
+A service whose own README does not name its domain stays hard to find, and no prompt can
+fix that without inventing words the source does not use. That is what `declared()` reads
+a README for.
+
+### Upgrading
+
+Service and library summaries are regenerated once on the next `mind1 enrich`, because the
+prompts changed. Prompt wording is not part of the content hash, so a per-kind prompt version
+was added to it; without that, rewording a prompt changed nothing and every object kept the
+summary the old wording produced. Interface summaries are not affected and are not
+regenerated: a kind still on its first prompt hashes exactly as it did before versioning
+existed, which on one private fleet is the difference between a few hundred LLM calls and
+about fifteen thousand.
+
+An existing index does not need rebuilding. `codebase` is read with a fallback, so an index
+built before it existed resolves unchanged, and the config and port fix applies on the next
+`mind1 resolve` alone. Only a repository that declares `deployments` needs re-indexing, and
+only that repository: its deployments are written at index time.
+
+Re-indexing such a repository also removes the node it used to be. Indexing upserts and
+never deletes, so a repository indexed once and then given deployments left `service:<slug>`
+behind beside its deployments, keeping its edges and answering as a live service that
+nothing deploys. It survived only where the repository name was not itself a deployment
+name, which is most of why it was easy to miss.
+
+### One repository, several deployments
+
+A repository deployed more than once from one image can declare each run as a node:
+
+```yaml
+deployments:
+  - name: orders_api
+    default: true
+    aliases: [orders]
+  - name: orders_client
+```
+
+Each name becomes a node callers resolve to. The code is indexed once and shared, not
+copied per deployment. `aliases` are matched and never become nodes. Exactly one
+deployment must be marked `default: true`, which is where an edge goes when nothing in the
+caller names a deployment in particular; this is declared rather than inferred from the
+repository name, because a repository is not always deployed under its own name.
+
+An edge lands on one deployment, not all of them. The caller's host wins, then a config
+key of its own that names one, then the default. Queue edges resolve the same way: a
+channel is declared by an interface and interfaces are filed under the codebase, so both
+ends start out as a codebase and are narrowed to the declared default. Emitting the bare
+codebase named a node that does not exist and the edge was dropped, which cost 11 of 14
+shared-channel edges and 11 of 51 publish edges on one private fleet.
+
+Every response that names a service carries `codebase` when it differs from the service's
+own name; its absence means the two are the same. Group by codebase falling back to name
+for one entry per repository, which is what a blast-radius or ranking question wants: ten
+deployments of one repository are one place to edit, and nothing in their names reliably
+says so, since a repository is often deployed under a name of its own.
+`get_service_relationships` also tells a deployment what else runs its code, and
+`get_service_graph` reports declared groups as fact in `deployments_of_one_codebase`,
+leaving `likely_duplicate_deployments` to guess only at repositories that declare nothing.
+
+### Config addresses resolved by a shared port
+
+A config value of the form `localhost:<port>` was resolved by matching the port against
+every service's listen port, and the first claimant alphabetically won. Where several
+services declare the same port, that produced confident edges to the wrong service, and it
+outranked the config key name, which usually said plainly which service was meant. A port
+claimed by more than one codebase is now no evidence at all, and the key name is used.
+
+Placeholder addresses are also recognised and skipped: an unsubstituted `{{ template }}`,
+a bare `dummy` or `changeme`, prose where a host belongs.
+
+### Manifests are validated before indexing
+
+```bash
+mind1 check path/to/repo        # one repository
+mind1 check ~/repos --all       # every repository under a directory
+```
+
+Reports every problem it finds and indexes nothing. Exits non-zero on an error, so a
+service repository can gate its own CI on it.
+
+`index` and `index-all` run the same pass before indexing anything and stop without writing
+if it fails.
+
+**Breaking:** `index-all` is otherwise tolerant, and a repository that fails to index does
+not end the sweep. A manifest error now does. A manifest changes how the graph is
+assembled rather than just what goes into it, so continuing produces a wrong graph with
+nothing to say so. If your sweep has been tolerating a broken manifest without your
+knowing, it will now stop. `--skip-manifest-check` restores the old behaviour.
+
+Separately, `index-all` used to abort entirely on an unparseable manifest, before any
+repository was indexed, because rulebooks were collected ahead of the resilient loop. That
+repository is now recorded as failed and the sweep continues.
+
+### Measured
+
+- A fleet of 11 repositories re-resolves to the same 45578 edges, confirming no change for
+  repositories that declare no deployments.
+- On one private fleet, 5 of 28 declared ports were claimed by more than one service, one
+  of them by eight.
+
+### Also
+
+- A large service whose routes all sit under one prefix is told how many endpoints were
+  left out of its prompt. The per-family census replaced `… and N more` and went quiet when
+  there was only one family, which was less than what it replaced.
+- Two error messages still called the command `fl`, missed by the 0.4.0 rename. A test now
+  greps for the old names on every run.
+
+### Known limits
+
+- Every deployment owns every interface in the repository, so `list_interfaces` reports all
+  of them for each. Narrowing routes per deployment is not built.
+- Outbound calls are shared between deployments for the same reason: one codebase, one set
+  of call sites. On a fleet where 49 of 196 repositories declare deployments this inflated
+  the raw edge count from 1779 to 3057; collapsed to codebase pairs it is 1779 to 1806, so
+  the duplication is verbosity rather than wrongness, and every response carries `codebase`
+  for collapsing it. Attributing an outbound call to the default deployment alone is the
+  alternative and is not built.
+
 ## 0.4.0
 
 fleetlens is now mind1, and an index can be told to forget a repository.
