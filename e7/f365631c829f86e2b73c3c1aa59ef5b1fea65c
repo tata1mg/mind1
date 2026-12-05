@@ -1,0 +1,32 @@
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_94a095a03cd7c6 3-21,157-160
+packages/mind1/mind1/service/relationships.py
+  s_d5ea2fae8a9c21::t_345bd4bb3f6ef7 6,31,117,163
+packages/mind1/mind1/codebase.py
+  s_d5ea2fae8a9c21::t_345bd4bb3f6ef7 43-62
+packages/mind1/mind1/server/tools/discovery.py
+  s_d5ea2fae8a9c21::t_75c6017beaf848 37-38,47-49
+packages/mind1/tests/test_codebase.py
+  s_d5ea2fae8a9c21::t_3d835791d5a852 237-263,265-300,302-307
+  s_d5ea2fae8a9c21::t_f10fade661ef27 264,301
+docs/tools.md
+  s_d5ea2fae8a9c21::t_6a8dc01ac350a3 66-68,83-84
+packages/mind1/mind1/service/discovery.py
+  s_d5ea2fae8a9c21::t_6e7ec5c80755f1 11,37-43
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e7f365631c829f86e2b73c3c1aa59ef5b1fea65c",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
