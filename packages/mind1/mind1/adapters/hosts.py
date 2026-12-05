@@ -39,6 +39,20 @@ _CONFIG_GLOBS = ("config*.json", "config*.yaml", "config*.yml", "settings*.json"
 
 # A key that names somewhere to send requests.
 _HOST_KEY = re.compile(r"(^|_)(HOST|HOSTNAME|URL|URI|ENDPOINT|BASE_URL|BASE_URI|ADDR|ADDRESS|SERVER)$", re.I)
+#: The same words with NOTHING in front of them, so the key carries no service name.
+_BARE_HOST_KEY = re.compile(r"^(BASE_)?(HOST|HOSTNAME|URL|URI|ENDPOINT|ADDR|ADDRESS|SERVER)$", re.I)
+#: A datastore's address is not a service call. These appear as `DB.ORDERS_DB.MASTER_HOST`
+#: and the middle segment names the database, so the key-name resolver would read it as the
+#: service of the same name and invent an HTTP edge to it.
+_DATASTORE_SEG = re.compile(
+    r"(^|_)(DB|DATABASE|DATABASES|DATASOURCE|REPLICA|MASTER|SLAVE|REDIS|CACHE|MEMCACHE|"
+    r"MONGO|POSTGRES|POSTGRESQL|MYSQL|MARIADB|ELASTIC|ELASTICSEARCH|CLICKHOUSE|CASSANDRA|"
+    r"KAFKA|RABBIT|RABBITMQ|AMQP|ZOOKEEPER|SOLR|NEO4J|INFLUX)($|_)", re.I)
+#: A blank value is weaker evidence than a filled one, so it is held to a narrower set of
+#: key endings. `ADDRESS` is excluded on purpose: a postal address, a wallet address and a
+#: CSV column are all called that, and with no value to sanity-check against there is
+#: nothing to tell them apart from a host.
+_PLACEHOLDER_KEY = re.compile(r"(^|_)(HOST|HOSTNAME|URL|URI|ENDPOINT|BASE_URL|BASE_URI)$", re.I)
 # Public suffixes we will never treat as a fleet service.
 _THIRD_PARTY = re.compile(
     r"(amazonaws\.com|googleapis\.com|google\.com|stripe\.com|twilio\.com|sentry\.io|"
@@ -256,17 +270,34 @@ class KeyNameResolver:
     def resolve(self, binding, ctx):
         if binding.host and not is_placeholder(binding.host):
             return None          # a real host is better evidence than a key name
-        for seg in reversed(binding.key.split(".")):
+        segments = binding.key.split(".")
+        for i, seg in enumerate(reversed(segments)):
+            # A datastore segment anywhere stops the walk. `DB.ORDERS_DB.MASTER_HOST` is
+            # a database address, and reading `DB` or `ORDERS_DB` as a service name turns
+            # one into an HTTP edge that nothing in the fleet makes.
+            if _DATASTORE_SEG.search(seg):
+                return None
             token = re.sub(r"(?i)_?(HOST|HOSTNAME|URL|URI|ENDPOINT|BASE_URL|BASE_URI|ADDR|ADDRESS|SERVER)$", "", seg)
             if not token:
                 continue
-            hit = ctx.aliases.get(slugish(token)) or _match_slug(token, ctx.slugs)
+            # Partial matching is allowed on the LEAF only. The leaf is the key that names
+            # the address; an ancestor names the group it sits in, and groups are called
+            # things like `SUPPLIER` and `CONSTANTS` that extend some slug or other on any
+            # large fleet. Requiring the full name there costs nothing and stops the
+            # resolver reading a section heading as a dependency.
+            hit = ctx.aliases.get(slugish(token)) or _match_slug(token, ctx.slugs,
+                                                                 partial=(i == 0))
             if hit:
                 return hit
         return None
 
 
-def _match_slug(host: str, slugs) -> Optional[str]:
+#: Leading words that name no service. Deliberately tiny: every entry here is a token the
+#: anchor will step over, and each one is a chance to match the wrong service.
+_GENERIC_PREFIXES = frozenset(("base", "api", "svc", "service", "host", "url", "endpoint"))
+
+
+def _match_slug(host: str, slugs, partial: bool = True) -> Optional[str]:
     """The slug must appear as a CONTIGUOUS run of tokens starting at the first one.
 
     Anchoring matters for precision. `USER_GENERATED_CONTENT_SERVICE` contains the tokens
@@ -277,15 +308,52 @@ def _match_slug(host: str, slugs) -> Optional[str]:
     tokens = [t for t in re.split(r"[^a-z0-9]+", (host or "").lower()) if t]
     if not tokens:
         return None
+    # The anchor may start after a leading word that carries no identity. `base_orders_url`
+    # is a widespread way to name a peer's address and the `base` is pure noise, but the
+    # anchor read it as the first token of the name and rejected every such key. Only a
+    # closed set is skipped, and only from the front, so the precision the anchor buys is
+    # unchanged: `user_generated_content_service` still does not match `content_service`,
+    # because `user` is not in the set.
+    starts = [tokens]
+    if len(tokens) > 1 and tokens[0] in _GENERIC_PREFIXES:
+        starts.append(tokens[1:])
     best = None
-    for slug in slugs:
-        s = slugish(slug)
-        parts = [p for p in s.split("-") if p]
-        if not parts or len(parts) > len(tokens):
+    for toks in starts:
+        for slug in slugs:
+            s = slugish(slug)
+            parts = [p for p in s.split("-") if p]
+            if not parts or len(parts) > len(toks):
+                continue
+            if toks[:len(parts)] == parts and (best is None or len(s) > len(slugish(best))):
+                best = slug      # prefer the most specific match
+        if best is not None:
+            return best          # a match without skipping is better evidence than one with
+    if best is not None:
+        return best
+    if not partial:
+        return None
+    # The other direction: the key names the service with its trailing words left off.
+    # `base_notifications_url` addresses `notifications_core`, and no amount of anchoring
+    # finds a `core` that the key never wrote. Accepted ONLY when exactly one slug extends
+    # it, so the moment a fleet gains a second `notification_*` this stops answering rather
+    # than starts guessing. A single token is required to match a slug's first part
+    # exactly, which is what keeps `order` off `orders`.
+    for toks in starts:
+        # What is left after skipping must name something. `base_api_url` reduces to `api`,
+        # which extends any service whose name happens to start that way; answering it
+        # would be picking one at random and calling it evidence.
+        if all(t in _GENERIC_PREFIXES for t in toks):
             continue
-        if tokens[:len(parts)] == parts and (best is None or len(s) > len(slugish(best))):
-            best = slug          # prefer the most specific match
-    return best
+        hits = []
+        for slug in slugs:
+            parts = [p for p in slugish(slug).split("-") if p]
+            if len(parts) > len(toks) and parts[:len(toks)] == toks:
+                hits.append(slug)
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            return None          # ambiguous: several services extend this key
+    return None
 
 
 # Tried in order; first hit wins. Append your own — the core never changes.
@@ -385,17 +453,44 @@ def config_hosts(repo: Path) -> list[HostBinding]:
             continue
         for key, value in _flatten(data):
             leaf = key.rsplit(".", 1)[-1]
-            if not isinstance(value, str) or not value.strip():
+            if not isinstance(value, str):
                 continue
             if not _HOST_KEY.search(leaf):
                 continue
             host = bare_host(value)
-            if not host:
+            # An EMPTY value is kept, and is the whole reason `HostBinding.placeholder`
+            # and `KeyNameResolver` exist. A template config whose addresses are injected
+            # at deploy time names every one of its peers in a key and none of them in a
+            # value; dropping those left the last resort in the resolver chain unreachable
+            # for the case it was written for. On one private fleet a config of 26 address
+            # keys contributed 2 bindings, the two that happened to be filled in.
+            #
+            # A value that is present but unreadable is still dropped: it was written to
+            # say something and we could not read it, which is a different situation from
+            # one deliberately left blank, and guessing from the key there would override
+            # evidence rather than stand in for its absence.
+            if value.strip() and not host:
+                continue
+            if not host and not _PLACEHOLDER_KEY.search(leaf):
+                continue
+            # A datastore address anywhere in the key path. Checked for blank values only:
+            # a filled one carries a real host that the resolvers judge on its own merits,
+            # and dropping those would lose edges that are correct today.
+            if not host and any(_DATASTORE_SEG.search(seg) for seg in key.split(".")):
                 continue
             # Loopback addresses are KEPT: PortResolver and KeyNameResolver exist to
             # resolve exactly those (dev/compose configs address peers on localhost).
-            # A bare top-level HOST with no port is this service's own bind address.
+            # A bare top-level HOST with no port is this service's own bind address. The
+            # same reasoning covers a blank one, which is as likely to be this service's
+            # own address as anything else when the key is not nested under a peer.
             if host in _LOOPBACK and "." not in key and not bare_port(value):
+                continue
+            # A blank value under a BARE address key names nothing at all: no host, and a
+            # key with no service token in front of it. `URL = ""` is this service's own
+            # address as often as a peer's, and the key cannot say which.
+            # `"." not in key` matters: `ORDERS.HOST` is bare only in its last segment,
+            # and the segment above it names the peer. Same test the loopback rule uses.
+            if not host and "." not in key and _BARE_HOST_KEY.match(leaf):
                 continue
             rec = (key, host)
             if rec in seen:

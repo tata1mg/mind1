@@ -1,5 +1,64 @@
 # Changelog
 
+## Unreleased
+
+### A target whose address is injected at deploy time
+
+`HostBinding` has always carried a `placeholder` flag, documented as "the host names
+nothing, so only `key` can identify the target", and `KeyNameResolver` exists to resolve
+exactly those. `config_hosts` never produced one: a key whose value was empty was discarded
+before the binding was built, so the last resort in the resolver chain was unreachable for
+the case it was written for. A template config whose addresses are injected at deploy time
+names every peer in a key and none of them in a value. On one private fleet an admin UI
+with 26 address keys contributed 2 bindings, the two that happened to be filled in.
+
+Blank values are now kept, held to a narrower set of key endings than filled ones.
+`ADDRESS` is excluded: a postal address, a wallet address and a CSV column are all called
+that, and with no value to check against there is nothing to tell them apart from a host.
+A value that is present but unreadable is still dropped, which is a different situation
+from one deliberately left blank: guessing from the key there would override evidence
+rather than stand in for its absence.
+
+Key-name resolution also learned two things. The anchor may start after a leading word that
+carries no identity, from a closed set of seven, so `base_orders_url` resolves while
+`user_generated_content_service` still does not match `content_service`. And a key that
+names a service with its trailing words left off, like `base_notifications_url` for
+`notifications_core`, resolves when exactly one service extends it and stops answering the
+moment a second one does. Both apply to the leaf key only: an ancestor names the section a
+key sits in, and sections are called things like `SUPPLIER` and `CONSTANTS` that extend
+some slug or other on any large fleet.
+
+A datastore segment anywhere in a key now ends the walk. `REDIS_CACHE_HOSTS.<service>.
+REDIS_HOST` is a cache instance named after a service, not an HTTP call to it, and
+`DB.ORDERS_DB.MASTER_HOST` is a database.
+
+Measured over one private fleet of ~196 repositories: config-resolved edges 495 to 771,
+with 4 edges removed, all four of them Redis instances named after a service.
+
+### A Node BFF that proxies to a service
+
+`proxy(config.base_notification_url, {...})` is neither a verb call nor a `fetch`, so the
+TypeScript outbound extractor dropped it before the skipped-site record. That made the
+idiom invisible rather than merely unresolved: a BFF built this way had almost no outbound
+calls mind1 could see, so what survived was whatever generic paths matched, and the run
+reported nothing skipped, so the gap appeared in no count.
+
+A call to a binding imported from a known proxy package is now recorded as a `proxy-mount`
+site carrying the config key that names the target. Recognition is by import rather than by
+name: a function called `proxy` that came from somewhere else is an ordinary function.
+
+No outbound call is emitted for it. A proxy forwards everything, so the only path available
+is `/*`, which is the generic-path matching that produces the wrong edges in the first
+place. The config key is the evidence, and it reaches the resolvers through the change
+above.
+
+The gate is an import and not a name on purpose. `_CLIENT_HINTS` was tried and measured on
+one private fleet's admin UI: 31 real mounts and 278 records of `response(...)`,
+`errorToShow(...)` and `error?.response?.data`, because the hints match as substrings and
+identifiers containing `api` or `request` are everywhere in a UI.
+
+Both changes need a re-index to take effect, and no re-enrich.
+
 ## 0.5.0
 
 One repository can be deployed under several names, manifests are validated before anything
