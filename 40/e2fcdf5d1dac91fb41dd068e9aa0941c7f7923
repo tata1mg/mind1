@@ -1,0 +1,19 @@
+packages/mind1/mind1/cli.py
+  s_d5ea2fae8a9c21::t_733a322e66e1a4 659-667,676
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "40e2fcdf5d1dac91fb41dd068e9aa0941c7f7923",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
