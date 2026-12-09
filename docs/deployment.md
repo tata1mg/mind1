@@ -241,6 +241,74 @@ Two environment variables set retention: `MIND1_RETAIN_PINNED_DAYS` (default 30)
 `MIND1_PIN_EXTEND_MAX_DAYS` (default 10, the most one extension may add). The pin routes
 use the same token as `/mcp`.
 
+## Knowing whether anyone uses it
+
+Off by default. `MIND1_USAGE=1` where the server runs turns on a local record of what it
+was asked to do.
+
+uvicorn's access log cannot answer this. Streamable-HTTP carries the JSON-RPC method in the
+request body, so `initialize`, `tools/list` and every `tools/call` are the same
+`POST /mcp` line, and a client that connects, lists tools and asks nothing still costs
+three or four of them. A daily request total cannot tell heavy use from clients
+reconnecting.
+
+With the flag on, the server records one row per session and one per tool call: the tool,
+how long it took, whether it returned, and the argument names it was called with. Read it
+back on the host:
+
+```bash
+mind1 stats --db "$MIND1_HOME/data/mind1.db"           # last 7 days
+mind1 stats --days 30 --json                            # for a dashboard
+```
+
+Or over HTTP, behind the same token as everything else:
+
+```bash
+curl -H "Authorization: Bearer $MIND1_TOKEN" "http://<host>:8081/stats?days=30"
+```
+
+What you get: sessions and calls per day, calls per session, per-tool counts, error rates
+and p50/p95 latency, and the client mix. Calls per session is the number worth watching.
+Near one means clients are connecting and asking nothing. A tool absent from the table was
+not called at all in the window, which is the other thing worth knowing.
+
+It records names, never content. Argument values carry service and repository names, so
+they are not written. It never transmits anything: there is no endpoint it reports to and
+there will not be one.
+
+The data goes in `mind1.usage.db` beside the index, not inside it, because the refresh job
+renames a freshly built index over the live one and would take the history with it.
+`MIND1_USAGE_DB` moves the file; `MIND1_USAGE_RETAIN_DAYS` sets how long rows are kept
+(default 90), swept hourly.
+
+The server has to be able to write wherever that file lands, and SQLite needs the
+directory rather than the file, because it creates `-wal` and `-shm` alongside. A hardened
+unit will refuse it: `ProtectHome=read-only` or `ProtectSystem=strict` makes the index
+directory read-only whatever the file permissions say, and `ReadWritePaths` has to name
+somewhere explicitly. Give usage its own directory rather than opening up the index
+directory, so the server still cannot write the index:
+
+```
+ReadWritePaths=/srv/mind1/data/pins /srv/mind1/data/usage
+Environment=MIND1_USAGE_DB=/srv/mind1/data/usage/mind1.usage.db
+```
+
+Under Compose, point it at the writable `mind1-pins` volume's own path or add a volume for
+it. Do not put the file inside the pins directory itself: the pin collector sweeps stray
+`.db` files there that have no sidecar record, and would delete it within the hour.
+
+When the server cannot write, it says so once at startup and serves normally:
+
+```
+WARNING usage recording disabled: cannot open /srv/mind1/data/mind1.usage.db
+        (unable to open database file). Check that the server can write to /srv/mind1/data.
+```
+
+Two things it does not record. Requests that failed authentication, because the recorder
+runs inside the auth boundary. And who was asking: the server authenticates with one shared
+token, so it has no concept of a user, and behind a load balancer or a VPN the client
+address is not one either.
+
 ## Connecting clients
 
 Engineers need the URL and the token. For Claude Code:

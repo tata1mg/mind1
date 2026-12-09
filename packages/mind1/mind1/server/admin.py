@@ -86,3 +86,37 @@ def pin_routes(db_path: str, pin_store: PinStore) -> list:
         Route("/pins/{alias}", extend_pin, methods=["PATCH"]),
         Route("/pins/{alias}", delete_pin, methods=["DELETE"]),
     ]
+
+
+def stats_routes(usage_db: str) -> list:
+    """`GET /stats`, for an operator who cannot reach the host the server runs on.
+
+    A thin wrapper over the same aggregation `mind1 stats` calls, so the two surfaces
+    cannot disagree. Not an MCP tool, for the reason the pin routes are not: this is an
+    operator's question, and a tool here would both spend context budget in every agent
+    session and go on to record its own calls.
+    """
+    from starlette.concurrency import run_in_threadpool
+    from starlette.responses import JSONResponse
+    from starlette.routing import Route
+
+    from ..usage_report import DEFAULT_DAYS, NoUsageData, summary
+
+    async def stats(request):
+        try:
+            days = int(request.query_params.get("days", DEFAULT_DAYS))
+        except ValueError:
+            return JSONResponse({"api_version": API_VERSION,
+                                 "error": "days must be a whole number"}, status_code=400)
+        utc = request.query_params.get("utc", "").lower() in ("1", "true", "yes")
+        try:
+            data = await run_in_threadpool(summary, usage_db, days, utc)
+        except NoUsageData:
+            # Recording is on, so the file appears with the first request written. Until
+            # then there is nothing to report, which is not an error.
+            return JSONResponse({"api_version": API_VERSION, "database": usage_db,
+                                 "totals": {"sessions": 0, "calls": 0, "errors": 0},
+                                 "days": [], "tools": [], "clients": []})
+        return JSONResponse({"api_version": API_VERSION, **data})
+
+    return [Route("/stats", stats, methods=["GET"])]

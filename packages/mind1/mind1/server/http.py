@@ -22,6 +22,8 @@ import os
 import secrets
 import threading
 
+from ..usage import current_session, new_session
+
 log = logging.getLogger(__name__)
 
 #: Endpoints served without a token, so a load balancer can probe the process.
@@ -90,6 +92,52 @@ def build_reload_middleware(store):
     return ReloadIndex
 
 
+def build_usage_middleware(recorder):
+    """Pure ASGI, not a `BaseHTTPMiddleware`, for two reasons.
+
+    The session id is assigned by the transport and comes back on the RESPONSE of the
+    initialize call, so catching a session at its first request means watching what is
+    sent, not only what arrives. See `usage.current_session` for why that id is written
+    into a box the request already put in the context rather than set afterwards.
+
+    And this wraps a streaming transport. `BaseHTTPMiddleware` runs the downstream app in
+    a separate task and buffers through a stream of its own, which is exactly the shape
+    that goes wrong around long-lived SSE responses. A plain ASGI wrapper adds nothing
+    between the server and its own transport, and sets the context variable in the task
+    the tool will actually run under.
+    """
+    class RecordUsage:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            if scope["type"] != "http":
+                return await self.app(scope, receive, send)
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1")
+                       for k, v in scope.get("headers") or ()}
+            # Set before the app runs, because the transport spawns this session's task
+            # while handling its initialize request and that task keeps whatever context
+            # it inherited. The box is filled in below once the transport names the
+            # session, which the task sees because it holds the same object.
+            box = new_session(headers.get("mcp-session-id", ""))
+
+            async def watched_send(message):
+                if message["type"] == "http.response.start" and not box["id"]:
+                    for k, v in message.get("headers") or ():
+                        if k.decode("latin-1").lower() == "mcp-session-id":
+                            box["id"] = v.decode("latin-1")
+                await send(message)
+
+            token = current_session.set(box)
+            try:
+                await self.app(scope, receive, watched_send)
+            finally:
+                current_session.reset(token)
+                recorder.session(box["id"], headers.get("user-agent", ""))
+
+    return RecordUsage
+
+
 def security_settings(host: str, allowed_hosts: list):
     """DNS-rebinding policy. Off unless the operator asks for it.
 
@@ -144,7 +192,7 @@ def start_pin_collector(pins, stop: threading.Event,
 
 
 def serve(mcp, host: str, port: int, token: str, store, db_path: str, pins,
-          registry=None) -> None:
+          registry=None, recorder=None) -> None:
     """Run the FastMCP streamable-HTTP app under uvicorn.
 
     `pins` is a pins.PinPolicy; `db_path` is the live index that pins are snapshots of.
@@ -184,11 +232,17 @@ def serve(mcp, host: str, port: int, token: str, store, db_path: str, pins,
                          # the collector skips whatever the registry currently holds open.
                          in_use=(registry.open_aliases if registry is not None else None))
     app.router.routes.extend(pin_routes(db_path, pin_store))
+    if recorder is not None:
+        from .admin import stats_routes
+        app.router.routes.extend(stats_routes(recorder.path))
     if not token:
         log.warning("pin management (/pins) is unauthenticated because --insecure is set")
     start_pin_collector(pin_store, threading.Event())
     # Order matters: middleware added last runs first, so reject unauthenticated callers
-    # before doing any work on their behalf.
+    # before doing any work on their behalf. Usage goes on first and therefore runs
+    # last, inside auth, so a caller with the wrong token never appears in the numbers.
+    if recorder is not None:
+        app.add_middleware(build_usage_middleware(recorder))
     app.add_middleware(build_reload_middleware(store))
     if token:
         app.add_middleware(build_auth_middleware(token))

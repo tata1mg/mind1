@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+### Knowing whether the index is used, and which tools are called
+
+Nothing recorded that a tool had been called. uvicorn's access log could not stand in for
+it: streamable-HTTP carries the JSON-RPC method in the request body, so `initialize`,
+`tools/list` and every `tools/call` are the same `POST /mcp` line. Over stdio there was no
+log at all. mind1 spends context budget in every agent session that loads it, and nothing
+in the project could say which of its tools were ever called.
+
+`MIND1_USAGE=1` turns on a local record of sessions and tool calls. Read it with
+`mind1 stats`, or over HTTP at `/stats` behind the same token as the pin routes. Sessions
+and calls per day, calls per session, per-tool counts, error rates, p50 and p95, client mix.
+
+Off by default and read once at startup: when it is off the tool wrapper is never applied
+and the middleware is never added, so a default server carries none of it.
+
+Tool calls are recorded by wrapping each tool at registration rather than by parsing the
+JSON-RPC body in middleware, which would mean consuming a streaming transport's receive
+channel and replaying it. Sessions are caught by a pure-ASGI middleware that reads the
+session id the transport assigns on the initialize response. It sits inside the auth
+boundary, so a caller with the wrong token never appears in the numbers.
+
+Rows are stored raw, one per call, in `mind1.usage.db` beside the index. Not inside it: the
+refresh job renames a freshly built index over the live one, which would take the history
+with it. Bucketing happens at read time, because calls per session and a tool's latency
+distribution both need the individual rows.
+
+**Known limits.** It does not record who was asking. The server authenticates with one
+shared token and so has no concept of a user, and behind a load balancer or a VPN the
+client address is not one either. The schema carries a nullable `label` column so that
+adding identity later is a write-path change rather than a migration. Argument values are
+not recorded at all, only argument names: values carry service and repository names.
+Under load the write queue drops events rather than making a request wait, and says how
+many it dropped.
+
+
 ## 0.5.0
 
 One repository can be deployed under several names, manifests are validated before anything
