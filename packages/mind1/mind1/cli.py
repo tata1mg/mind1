@@ -7,6 +7,7 @@
     mind1 serve              [--db DB] [--http]                  # run the MCP server (stdio, or HTTP for a team)
     mind1 pin create --as ALIAS [--reason R]                     # freeze the served index as a named snapshot
     mind1 pin list | extend ALIAS --days N | delete ALIAS        # manage snapshots (also: mind1 unpin ALIAS)
+    mind1 stats              [--db DB] [--days N] [--json]       # what the server was asked to do
 
 Deterministic core: no LLM, no API key. The DB is a single SQLite file (default
 ./mind1.db) shared across all indexed repos. That shared DB is what makes the graph
@@ -15,6 +16,7 @@ cross-repo.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -26,6 +28,7 @@ from .indexing import index_all, index_repo
 from .resolve import resolve
 from .stats import Stats
 from .store.sqlite import SqliteStore
+from .usage_report import DEFAULT_DAYS as USAGE_DAYS
 
 
 def _default_db() -> str:
@@ -653,7 +656,11 @@ def _cmd_serve(args) -> int:
         "boundaries, and a confident guess about a service boundary is indistinguishable "
         "from a fact. Every answer here carries evidence and a confidence label."
         + _guidance_instructions(ctx)))
-    register_all(mcp, ctx, http=args.http)
+    # Off unless $MIND1_USAGE is set. None here means the tool wrapper is never applied
+    # and the middleware below is never added, so a default server carries none of it.
+    from .usage import open_recorder
+    recorder = open_recorder(args.db)
+    register_all(mcp, ctx, http=args.http, recorder=recorder)
 
     if args.http:
         import logging
@@ -669,10 +676,44 @@ def _cmd_serve(args) -> int:
         # registry owns the live context and a bounded cache of pinned ones; `ctx` is the
         # proxy the tools were already registered against, so nothing about them changes.
         serve(mcp, args.host, args.port, token, registry.live.store, db_path, policy,
-              registry=registry)
+              registry=registry, recorder=recorder)
         return 0
 
+    if recorder is not None:
+        # stdio has no sessions: one client owns this process for its lifetime, so the
+        # process IS the session and gets an id at startup.
+        import uuid
+
+        from .usage import current_session, new_session
+        session = uuid.uuid4().hex
+        current_session.set(new_session(session))
+        recorder.session(session, "stdio")
     mcp.run()  # stdio
+    return 0
+
+
+def _cmd_stats(args) -> int:
+    """Report what the server was asked to do, from the usage database beside the index."""
+    from .usage import FLAG, usage_db_path
+    from .usage_report import NoUsageData, render, summary
+
+    path = usage_db_path(args.db)
+    if not path:
+        print("mind1 stats: an in-memory index records nothing.", file=sys.stderr)
+        return 2
+    try:
+        data = summary(path, days=args.days, utc=args.utc)
+    except NoUsageData:
+        print(f"mind1 stats: no usage recorded at {path}\n"
+              f"  Recording is off by default. Turn it on where the server runs:\n"
+              f"      export {FLAG}=1\n"
+              f"  It writes only to that file and never sends anything anywhere.",
+              file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(data, indent=2))
+    else:
+        print(render(data))
     return 0
 
 
@@ -849,6 +890,14 @@ def main(argv: list[str] | None = None) -> int:
     # type them.
     conn = argparse.ArgumentParser(add_help=False)
     _pin_args(conn)
+
+    p = sub.add_parser("stats", help="what the server was asked to do (needs $MIND1_USAGE)")
+    p.add_argument("--db", default=_DEFAULT_DB, help="the index whose usage to report")
+    p.add_argument("--days", type=int, default=USAGE_DAYS, metavar="N",
+                   help=f"whole local days to cover (default {USAGE_DAYS})")
+    p.add_argument("--utc", action="store_true", help="bucket days by UTC, not local time")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=_cmd_stats)
 
     p = sub.add_parser("pin", help="freeze the served index as a named, expiring snapshot")
     pin_sub = p.add_subparsers(dest="pin_cmd", required=True)
