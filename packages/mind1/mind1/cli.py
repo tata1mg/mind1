@@ -656,6 +656,15 @@ def _cmd_serve(args) -> int:
         "boundaries, and a confident guess about a service boundary is indistinguishable "
         "from a fact. Every answer here carries evidence and a confidence label."
         + _guidance_instructions(ctx)))
+    if args.http:
+        # Configured here rather than in the --http block below, because the recorder is
+        # built before it and logs the file it chose at INFO. A logger with no handler
+        # drops INFO entirely, so that line went nowhere: an operator checking the journal
+        # for confirmation that recording is on found silence and could not tell it from
+        # the flag not being set.
+        import logging
+        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
     # Off unless $MIND1_USAGE is set. None here means the tool wrapper is never applied
     # and the middleware below is never added, so a default server carries none of it.
     from .usage import open_recorder
@@ -663,11 +672,8 @@ def _cmd_serve(args) -> int:
     register_all(mcp, ctx, http=args.http, recorder=recorder)
 
     if args.http:
-        import logging
-
-        from .server.http import resolve_token, serve
-        logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
         from .pins import PinPolicy, check_pins_dir
+        from .server.http import resolve_token, serve
         token = resolve_token(args.token_env, args.insecure)
         db_path = str(Path(args.db).expanduser())
         policy = PinPolicy.from_env(args.pins_dir or Path(db_path).parent / "pins")
