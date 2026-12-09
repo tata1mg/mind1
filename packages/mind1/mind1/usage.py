@@ -190,11 +190,23 @@ class Recorder:
         if not self.path:
             return self
         try:
+            # A directory the caller named but has not created is the ordinary case for
+            # $MIND1_USAGE_DB, and left to SQLite it surfaces as "unable to open database
+            # file", which reads like a permission problem. Failure here is not fatal: a
+            # sandboxed deployment cannot create it either, and the warning below says so.
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        try:
             conn = sqlite3.connect(self.path)
             conn.executescript(_SCHEMA)
             conn.close()
         except (sqlite3.Error, OSError) as exc:
-            log.warning("usage recording disabled: cannot open %s (%s)", self.path, exc)
+            # Name the directory, not just the file. The usual cause is that the process
+            # cannot write there at all, and SQLite needs the directory rather than the
+            # file: it creates -wal and -shm alongside.
+            log.warning("usage recording disabled: cannot open %s (%s). Check that the "
+                        "server can write to %s.", self.path, exc, Path(self.path).parent)
             return self
         self._live = True
         self._thread = threading.Thread(target=self._run, name="usage-writer", daemon=True)

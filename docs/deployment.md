@@ -281,6 +281,29 @@ renames a freshly built index over the live one and would take the history with 
 `MIND1_USAGE_DB` moves the file; `MIND1_USAGE_RETAIN_DAYS` sets how long rows are kept
 (default 90), swept hourly.
 
+The server has to be able to write wherever that file lands, and SQLite needs the
+directory rather than the file, because it creates `-wal` and `-shm` alongside. A hardened
+unit will refuse it: `ProtectHome=read-only` or `ProtectSystem=strict` makes the index
+directory read-only whatever the file permissions say, and `ReadWritePaths` has to name
+somewhere explicitly. Give usage its own directory rather than opening up the index
+directory, so the server still cannot write the index:
+
+```
+ReadWritePaths=/srv/mind1/data/pins /srv/mind1/data/usage
+Environment=MIND1_USAGE_DB=/srv/mind1/data/usage/mind1.usage.db
+```
+
+Under Compose, point it at the writable `mind1-pins` volume's own path or add a volume for
+it. Do not put the file inside the pins directory itself: the pin collector sweeps stray
+`.db` files there that have no sidecar record, and would delete it within the hour.
+
+When the server cannot write, it says so once at startup and serves normally:
+
+```
+WARNING usage recording disabled: cannot open /srv/mind1/data/mind1.usage.db
+        (unable to open database file). Check that the server can write to /srv/mind1/data.
+```
+
 Two things it does not record. Requests that failed authentication, because the recorder
 runs inside the auth boundary. And who was asking: the server authenticates with one shared
 token, so it has no concept of a user, and behind a load balancer or a VPN the client

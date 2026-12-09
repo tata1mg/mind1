@@ -161,11 +161,22 @@ def test_registering_through_the_recording_server_keeps_the_tool_contract(tmp_pa
 # -- failure must not reach the server -------------------------------------------------
 
 def test_a_recorder_that_cannot_open_its_file_stays_quietly_inert(tmp_path):
-    rec = Recorder(str(tmp_path / "no" / "such" / "dir" / "u.db")).start()
+    # A file where a directory should be: nothing can make this path work.
+    (tmp_path / "blocked").write_text("not a directory")
+    rec = Recorder(str(tmp_path / "blocked" / "u.db")).start()
     rec.session("s1", "x")          # must not raise
     usage.timed(lambda: None, rec)()
     rec.close()
-    assert not (tmp_path / "no").exists()
+    assert (tmp_path / "blocked").read_text() == "not a directory"
+
+
+def test_a_directory_named_but_not_created_is_made_rather_than_refused(tmp_path):
+    # $MIND1_USAGE_DB pointing somewhere new is the ordinary case, and left to SQLite it
+    # fails with "unable to open database file", which reads like a permission problem.
+    rec = Recorder(str(tmp_path / "fresh" / "u.db")).start()
+    rec.session("s1", "x")
+    rec.close()
+    assert len(rows(tmp_path / "fresh" / "u.db", "session")) == 1
 
 
 def test_a_full_queue_drops_events_rather_than_making_a_caller_wait(tmp_path, monkeypatch):
