@@ -45,7 +45,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: kind still on its first prompt hashes exactly as it did before versioning existed, so
 #: adding this mechanism did not by itself invalidate every stored summary. On one private
 #: fleet that distinction is about fifteen thousand LLM calls.
-PROMPT_VERSION = {"interface": "1", "service": "3", "library": "4"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "5"}
 
 
 def _version_of(kind: str) -> list[str]:
@@ -106,8 +106,19 @@ CENSUS_LIMIT = int(os.environ.get("MIND1_SUMMARY_CENSUS", "60"))
 #: to matter: 60 characters embed in 0.33s on four CPU cores where 2000 take 7.9s. Measured
 #: against one service's text, capping at 1500 characters cost about 5% of similarity on
 #: two queries and improved a third, while the tail beyond it bought almost nothing.
+#:
+#: That held while summaries were short. They are not: a library summary now runs past 2500
+#: characters, and at 1500 the window held about 40% of one. What fell outside was the part
+#: that distinguishes libraries from each other, because a summary states the general thing
+#: first and the specifics later. On one private deployment a library describing itself as
+#: an HTTP server framework had that phrase at character 1155 and was ranked by the 1040
+#: characters before it, which read like every other library in the fleet.
+#:
+#: 2500 covers a summary of that length without the cost of the long tail the original
+#: measurement rejected. A deployment embedding locally on CPU should lower it, and one
+#: using a hosted embedding API can raise it: the API limit is far above either number.
 EMBED_PATHS = int(os.environ.get("MIND1_EMBED_PATHS", "30"))
-EMBED_CHARS = int(os.environ.get("MIND1_EMBED_CHARS", "1500"))
+EMBED_CHARS = int(os.environ.get("MIND1_EMBED_CHARS", "2500"))
 #: Characters of that path vocabulary held back from the summary's share of the budget.
 #:
 #: The vocabulary used to be appended after the summary and the whole thing truncated, so
@@ -271,18 +282,22 @@ def _name_words(exported: list[str]) -> list[str]:
     `get` on its own says nothing. A name whose last part is private is dropped, since
     `_exported` ranks those last rather than excluding them.
 
-    Order is kept and duplicates dropped: the vocabulary is fitted into whatever room the
-    summary leaves, and `_exported` already put the most public names first.
+    Deduplicated word by word, not name by name. A library exporting `BaseClient`,
+    `ClusterClient` and `DirectClient` otherwise puts "Client" into the vector three times,
+    which weights the one word that cannot tell a cache client from an HTTP one. That is
+    the opposite of what this is for, and it is paid for out of the room the summary needs.
+    Each distinct word earns its place once, in the order `_exported` ranked it, so the
+    most public names are the ones that keep their phrasing.
     """
     out, seen = [], set()
     for name in _names(exported):
         if name.rsplit(".", 1)[-1].startswith("_"):
             continue
-        phrase = " ".join(_WORD_EDGE.sub(" ", name.replace("_", " ").replace(".", " ")).split())
-        key = phrase.lower()
-        if phrase and key not in seen:
-            seen.add(key)
-            out.append(phrase)
+        for word in _WORD_EDGE.sub(" ", name.replace("_", " ").replace(".", " ")).split():
+            key = word.lower()
+            if key not in seen:
+                seen.add(key)
+                out.append(word)
     return out
 
 
@@ -551,13 +566,16 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
         prompt += ["", "  (nothing discovered)"]
     prompt += ["",
                "Describe what this library provides. Group the surface above by capability "
-               "and cover every group, naming the kind of thing each one is: an outbound "
-               "HTTP client, an HTTP server framework, a cache client, logging, "
-               "configuration, and so on. Walking the list in the order it is given spends "
+               "and cover every group: walking the list in the order it is given spends "
                "the answer on whatever happens to come first and leaves later capabilities "
-               "undescribed. Where a word is ambiguous on its own, say which kind it is: a "
-               "client connects to something, so say what, and a wrapper wraps something, "
-               "so say what. Name the domain concepts and the problems it solves, in the "
+               "undescribed. Open with one sentence naming every capability group, then "
+               "take each in turn: a capability named only near the end may fall outside "
+               "the window that is searched, and cannot then be found at all. "
+               "Where a name is ambiguous on its own, say what the code shows "
+               "it works with and in which direction, so that a client calling out over "
+               "HTTP and a client talking to a cache do not read alike. Where the code "
+               "does not show that, describe what it does and do not assign it a "
+               "category. Name the domain concepts and the problems it solves, in the "
                "words an engineer would search for. Continuous prose: no headings, no "
                "lists, no preamble, no closing summary paragraph, and nothing that is not "
                "supported by what you were given. Where the declared purpose and the "

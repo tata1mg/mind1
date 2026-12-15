@@ -698,10 +698,10 @@ def test_exported_names_are_split_into_words_not_passed_through():
     words = _name_words(["  BaseAPIClient (class) in a.py",
                          "  retry_with_backoff (function) in b.py",
                          "  HTTPServer (class) in c.py"])
-    assert "Base API Client" in words
-    assert "retry with backoff" in words
+    assert words[:3] == ["Base", "API", "Client"]
+    assert {"retry", "with", "backoff"} <= set(words)
     # The acronym stays together: HTTPServer is not "H T T P Server".
-    assert "HTTP Server" in words
+    assert "HTTP" in words and "Server" in words
 
 
 def test_a_qualified_name_keeps_the_part_that_carries_meaning():
@@ -709,7 +709,7 @@ def test_a_qualified_name_keeps_the_part_that_carries_meaning():
     qualname is used rather than its last part."""
     from mind1.enrich.enrich import _name_words
 
-    assert _name_words(["  ClusterClient.get (method) in r.py"]) == ["Cluster Client get"]
+    assert _name_words(["  ClusterClient.get (method) in r.py"]) == ["Cluster", "Client", "get"]
 
 
 def test_a_private_name_is_not_searchable():
@@ -765,6 +765,57 @@ def test_the_library_prompt_asks_for_capability_groups_and_disambiguation(tmp_pa
     s.commit()
     prompt, _, _vocab, _plan = _lib_ground(s.get("library:httplib"), s)
     assert "Group" in prompt and "every group" in prompt
-    assert "a client connects to something" in prompt
+    assert "in which direction" in prompt
     # Still prose: the headings were removed deliberately and cost budget to reinstate.
     assert "no headings" in prompt
+
+
+def test_an_ambiguous_word_is_not_repeated_once_per_class():
+    """A library exporting three clients used to put "Client" in the vector three times,
+    weighting the one word that cannot tell a cache client from an HTTP one, and paying
+    for it out of the room the summary needs."""
+    from mind1.enrich.enrich import _name_words
+
+    words = _name_words(["  BaseClient (class) in a.py",
+                         "  ClusterClient (class) in b.py",
+                         "  DirectClient (class) in c.py"])
+    assert words.count("Client") == 1
+    assert words == ["Base", "Client", "Cluster", "Direct"]
+
+
+def test_the_embedded_window_covers_a_whole_library_summary():
+    """Summaries run past 2500 characters and a summary states the general thing first and
+    the specifics later, so a window that holds only the opening ranks every library by the
+    part that reads the same across all of them."""
+    from mind1.enrich.enrich import EMBED_CHARS, EMBED_VOCAB_CHARS
+
+    assert EMBED_CHARS - EMBED_VOCAB_CHARS >= 2000
+
+
+def test_the_library_prompt_does_not_hand_the_model_a_list_of_categories(tmp_path):
+    """Naming the categories to choose from produced confident miscategorisation: a library
+    of request and response schemas was described as an outbound HTTP client, because its
+    classes are named for the calls they model. The model is asked what the code shows
+    instead, and told not to assign a category when it does not show one."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("schemas", str(tmp_path)))
+    s.upsert_object(_symbol("schemas", "schemas/apis/ads.py", "GetAdBrands", kind="class"))
+    s.commit()
+    prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
+    assert "do not assign it a category" in prompt
+    assert "an HTTP server framework, a cache client" not in prompt
+
+
+def test_the_library_prompt_asks_for_the_capabilities_first(tmp_path):
+    """What is embedded is the beginning of the summary, so a capability named only at the
+    end is not searchable however well it is described."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("schemas", str(tmp_path)))
+    s.upsert_object(_symbol("schemas", "schemas/a.py", "Thing", kind="class"))
+    s.commit()
+    prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
+    assert "Open with one sentence naming every capability group" in prompt
