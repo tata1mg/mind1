@@ -1,0 +1,30 @@
+packages/mind1/mind1/store/base.py
+  s_d5ea2fae8a9c21::t_a23c91eede5dfa 73-82
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_e07d84c9896b99 3-11,15-31
+  s_d5ea2fae8a9c21::t_8e68d177638ad5 12-14
+packages/mind1/tests/test_enrich.py
+  s_d5ea2fae8a9c21::t_80fdcfd11545f9 647-650
+  s_d5ea2fae8a9c21::t_34fc6dee5db505 632-646,651-674
+packages/mind1/mind1/store/sqlite.py
+  s_d5ea2fae8a9c21::t_9bd82793703dbd 551-555
+packages/mind1/mind1/service/discovery.py
+  s_d5ea2fae8a9c21::t_adfeb1227adf72 29-41
+  s_d5ea2fae8a9c21::t_9241b5d9966fe5 50-54
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0533b333d9ef016544df6daec2cace0cd15ffd04",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": null
+    }
+  }
+}
