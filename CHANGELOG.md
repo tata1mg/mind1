@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### An empty semantic search says which kind of empty it is
+
+`discover_libraries`, `discover_services` and `discover_interfaces` returned
+`status: "ok"` with no results whether nothing scored or the kind held no vectors at all.
+Those are different answers. The first is about the fleet, the second about the index, and
+only the first is something a caller should act on.
+
+This cost a real conclusion. On one private deployment a team searching for a shared
+library got `ok` and no results from an index that did hold libraries, and reported that
+shared libraries are not indexed. They were indexed; nothing had embedded them. The tool
+reported success either way, so there was no way to tell from the response, and an enrich
+run that never covered a kind stayed invisible.
+
+A search against a kind with no stored vectors now returns `status: "unavailable"` and a
+reason that names the kind, points at `mind1 enrich`, and says in as many words that the
+result is not evidence about the fleet. Successful searches carry `indexed`, the number of
+objects the query was scored against, so a caller reading three results can tell a
+shortlist out of thousands from the whole of a small corpus.
+
+`SemanticStore` gains `enrichment_count(object_type, model)`. The default implementation
+works for any backend; the SQLite store counts in SQL instead of materialising every hash.
+
+**This does not populate anything.** A deployment whose enrich run skips a kind still has
+no vectors for it; the difference is that the server now says so instead of answering every
+query with a confident empty result.
+
+
 ## 0.5.0
 
 One repository can be deployed under several names, manifests are validated before anything

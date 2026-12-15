@@ -548,6 +548,11 @@ class SqliteStore(ContextStore, KnowledgeStore, RelationshipStore, SemanticStore
             (object_type, model)).fetchall()
         return {r[0]: r[1] for r in rows}
 
+    def enrichment_count(self, object_type: str, model: str) -> int:
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM enrichments WHERE object_type=? AND model=?;",
+            (object_type, model)).fetchone()[0]
+
     def _vector_block(self, object_type: str, model: str):
         """Every stored vector for this type and model, held in memory.
 

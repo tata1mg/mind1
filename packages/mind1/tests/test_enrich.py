@@ -629,3 +629,46 @@ def test_kinds_run_in_dependency_order_whatever_the_caller_wrote():
     llm = Recording()
     enrich(s, llm, FakeEmbedder(), kinds=("service", "interface"))
     assert llm.order == ["Endpoint", "Endpoint", "Service"]
+
+
+def test_an_unenriched_kind_does_not_report_a_successful_empty_search():
+    """The defect behind #66: `ok` with no results reads as "the fleet has none of these".
+
+    On one deployment the index held libraries and no library vectors, and the tool
+    answered every query with `ok, count 0`. That was read as "shared libraries are not
+    indexed", which is a conclusion about the fleet drawn from a fact about the index.
+    """
+    s = _store_with_libs()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))   # libraries left out
+    res = DiscoveryService(s, s, FakeEmbedder()).discover("email", "library")
+    assert res["status"] == "unavailable"
+    assert res["indexed"] == 0
+    assert "mind1 enrich" in res["reason"]
+    # It must say out loud that the empty result is not a fact about the fleet, which is
+    # the inference the old `ok, count 0` invited.
+    assert "not evidence" in res["reason"]
+    assert "results" not in res
+
+
+def test_a_kind_that_was_enriched_still_reports_a_real_miss_as_ok():
+    s = _store_with_libs()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("library",))
+    res = DiscoveryService(s, s, FakeEmbedder()).discover("nothing like this", "library")
+    assert res["status"] == "ok"
+    assert res["indexed"] == 2
+
+
+def test_a_hit_says_how_large_the_corpus_was():
+    s = _store_with_ifaces()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    res = DiscoveryService(s, s, FakeEmbedder()).discover("orders", "interface", limit=1)
+    assert res["status"] == "ok" and res["count"] == 1
+    assert res["indexed"] == 2        # scored against both, returned one
+
+
+def test_enrichment_count_is_per_kind_and_model():
+    s = _store_with_libs()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("library",))
+    assert s.enrichment_count("library", "fake-embed") == 2
+    assert s.enrichment_count("interface", "fake-embed") == 0
+    assert s.enrichment_count("library", "another-model") == 0
