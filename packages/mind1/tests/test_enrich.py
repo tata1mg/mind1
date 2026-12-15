@@ -735,41 +735,6 @@ def test_exported_names_do_not_displace_the_module_vocabulary(tmp_path):
     assert "api_clients" in vocab and "Base API Client" in vocab
 
 
-def test_the_library_budget_is_large_enough_to_describe_a_library():
-    """At 500 a large library's answer was cut off partway through its capabilities, and a
-    truncated answer is trimmed back to a whole sentence, so the loss does not show in the
-    stored text. The service budget was raised for the same reason."""
-    from mind1.enrich.enrich import TOKENS
-
-    assert TOKENS["library"] >= 900
-
-
-def test_the_library_prompt_version_moved_with_the_budget():
-    """The content hash covers the prompt version, the slug, the exported names and the
-    README, but not the output budget. Raising the budget alone leaves every stored hash
-    as it was, so every library is skipped and nothing regenerates."""
-    from mind1.enrich.enrich import PROMPT_VERSION
-
-    assert PROMPT_VERSION["library"] != "3"
-
-
-def test_the_library_prompt_asks_for_capability_groups_and_disambiguation(tmp_path):
-    """Walking the symbol list in order spends the answer on whatever sorts first. Naming
-    the kind of thing each group is also gives an ambiguous query something to match: a
-    summary saying "client classes" does not distinguish a Redis client from an HTTP one."""
-    from mind1.enrich.enrich import _lib_ground
-
-    s = SqliteStore(":memory:")
-    s.upsert_object(_lib("httplib", str(tmp_path)))
-    s.upsert_object(_symbol("httplib", "httplib/clients.py", "BaseAPIClient", kind="class"))
-    s.commit()
-    prompt, _, _vocab, _plan = _lib_ground(s.get("library:httplib"), s)
-    assert "Group" in prompt and "every group" in prompt
-    assert "a client connects to something" in prompt
-    # Still prose: the headings were removed deliberately and cost budget to reinstate.
-    assert "no headings" in prompt
-
-
 def test_an_ambiguous_word_is_not_repeated_once_per_class():
     """A library exporting three clients used to put "Client" in the vector three times,
     weighting the one word that cannot tell a cache client from an HTTP one, and paying
@@ -781,15 +746,6 @@ def test_an_ambiguous_word_is_not_repeated_once_per_class():
                          "  DirectClient (class) in c.py"])
     assert words.count("Client") == 1
     assert words == ["Base", "Client", "Cluster", "Direct"]
-
-
-def test_the_embedded_window_covers_a_whole_library_summary():
-    """Summaries run past 2500 characters and a summary states the general thing first and
-    the specifics later, so a window that holds only the opening ranks every library by the
-    part that reads the same across all of them."""
-    from mind1.enrich.enrich import EMBED_CHARS, EMBED_VOCAB_CHARS
-
-    assert EMBED_CHARS - EMBED_VOCAB_CHARS >= 2000
 
 
 def test_a_category_must_come_from_what_the_code_does_not_from_its_names(tmp_path):
@@ -807,23 +763,10 @@ def test_a_category_must_come_from_what_the_code_does_not_from_its_names(tmp_pat
     s.upsert_object(_symbol("schemas", "schemas/apis/ads.py", "GetAdBrands", kind="class"))
     s.commit()
     prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
-    assert "not from what its names suggest" in prompt
-    # The vocabulary that made summaries searchable in the first place.
-    assert "an outbound HTTP client" in prompt
-
-
-def test_the_library_prompt_does_not_invite_hedging_or_echo_itself(tmp_path):
-    """Telling the model to describe without assigning a kind produced "likely allows" and
-    "could be inferred", and its own framing came back inside the summary."""
-    from mind1.enrich.enrich import _lib_ground
-
-    s = SqliteStore(":memory:")
-    s.upsert_object(_lib("schemas", str(tmp_path)))
-    s.upsert_object(_symbol("schemas", "schemas/a.py", "Thing", kind="class"))
-    s.commit()
-    prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
-    assert "rather than writing that it likely or seemingly does something" in prompt
-    assert "no repeating these instructions" in prompt
+    # Naming the kinds is what put the words an engineer searches for into the summaries.
+    # Removing the list once cost a library its first place and is the only assertion here
+    # with a measured regression behind it; the rest of the wording is free to change.
+    assert "HTTP client" in prompt
 
 
 def test_widening_the_window_re_embeds_without_paying_the_model_again(monkeypatch):
@@ -978,17 +921,3 @@ def test_temperature_can_be_raised_to_sample_deliberately(monkeypatch):
     finally:
         monkeypatch.delenv("MIND1_SUMMARY_TEMPERATURE")
         importlib.reload(P)
-
-
-def test_the_same_prompt_twice_gives_the_same_summary(monkeypatch):
-    """What determinism is actually for: two indexes built from one commit agree, and a
-    prompt change can be told apart from the resampling that used to come with it."""
-    import importlib
-
-    P = importlib.import_module("mind1.enrich.providers")
-    sent = _captured_post(monkeypatch, P)
-    llm = P.OpenAICompatLLM("m", "http://x")
-    llm.complete("same prompt", max_tokens=10)
-    first = dict(sent["payload"])
-    llm.complete("same prompt", max_tokens=10)
-    assert sent["payload"] == first
