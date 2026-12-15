@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS enrichments (
     dim          INTEGER NOT NULL,
     summary      TEXT,
     content_hash TEXT NOT NULL,
+    embed_hash   TEXT NOT NULL DEFAULT '',
     vector       BLOB NOT NULL,
     updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (object_id, model)
@@ -164,6 +165,14 @@ class SqliteStore(ContextStore, KnowledgeStore, RelationshipStore, SemanticStore
         self._write_conn = sqlite3.connect(path)
         self._write_conn.execute("PRAGMA foreign_keys = ON;")
         self._write_conn.executescript(_SCHEMA)
+        # `CREATE TABLE IF NOT EXISTS` leaves an index built by an earlier version alone,
+        # so a column added to the schema never reaches one. Adding it here keeps an
+        # existing index readable instead of requiring a rebuild; the default is empty,
+        # which reads as "embedded by an unknown configuration" and re-embeds once.
+        cols = {r[1] for r in self._write_conn.execute("PRAGMA table_info(enrichments);")}
+        if "embed_hash" not in cols:
+            self._write_conn.execute(
+                "ALTER TABLE enrichments ADD COLUMN embed_hash TEXT NOT NULL DEFAULT '';")
         self._write_conn.commit()
 
     @property
@@ -531,20 +540,29 @@ class SqliteStore(ContextStore, KnowledgeStore, RelationshipStore, SemanticStore
 
     # --- SemanticStore -----------------------------------------------------
     def upsert_enrichment(self, object_id, object_type, model, dim, summary,
-                          content_hash, vector) -> None:
+                          content_hash, vector, embed_hash: str = "") -> None:
         self._conn.execute(
             "INSERT INTO enrichments (object_id, object_type, model, dim, summary, "
-            "content_hash, vector, updated_at) VALUES (?,?,?,?,?,?,?, datetime('now')) "
+            "content_hash, embed_hash, vector, updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?, datetime('now')) "
             "ON CONFLICT(object_id, model) DO UPDATE SET object_type=excluded.object_type, "
             "dim=excluded.dim, summary=excluded.summary, content_hash=excluded.content_hash, "
+            "embed_hash=excluded.embed_hash, "
             "vector=excluded.vector, updated_at=datetime('now');",
-            (object_id, object_type, model, int(dim), summary, content_hash, _pack(vector)),
+            (object_id, object_type, model, int(dim), summary, content_hash, embed_hash,
+             _pack(vector)),
         )
         self._vec_cache.pop((object_type, model), None)
 
     def enrichment_hashes(self, object_type: str, model: str) -> dict[str, str]:
         rows = self._conn.execute(
             "SELECT object_id, content_hash FROM enrichments WHERE object_type=? AND model=?;",
+            (object_type, model)).fetchall()
+        return {r[0]: r[1] for r in rows}
+
+    def enrichment_embed_hashes(self, object_type: str, model: str) -> dict[str, str]:
+        rows = self._conn.execute(
+            "SELECT object_id, embed_hash FROM enrichments WHERE object_type=? AND model=?;",
             (object_type, model)).fetchall()
         return {r[0]: r[1] for r in rows}
 
