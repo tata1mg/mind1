@@ -33,6 +33,48 @@ but not the output budget, so raising the budget alone would leave every stored 
 was and skip every library. Existing library summaries are regenerated on the next enrich
 run; nothing else is.
 
+### Ranking uses what the summaries say
+
+Better summaries did not produce a better order. On one private deployment, after the
+change above, a query for "http client" still ranked a server framework 3rd and a cache
+client 5th, above two real HTTP clients, with the top five spanning 0.04.
+
+Two causes. The embedded text was capped at 1500 characters while summaries run past 2500,
+and a summary states the general thing first and the specifics later, so the clause that
+distinguishes one library from another fell outside the window: one library described
+itself as an HTTP server framework at character 1155 and was ranked by the 1040 characters
+before it. The window is now 2500, the prompt asks for the capability groups in the opening
+sentence, and exported names are deduplicated word by word rather than repeating one
+ambiguous word per class.
+
+The second cause is that cosine over summary-length text cannot separate "HTTP client" from
+"HTTP server" at all: both are mostly the same words in the same proportions. Discovery now
+scores a pool of candidates and blends cosine with the share of the query's distinct words
+the candidate's name and summary contain, at a weight small enough to reorder what the
+embedding could not separate and not to overturn it. Results carry `similarity` and
+`term_coverage` alongside `score`, so an order can be checked rather than trusted. No model
+is called at query time.
+
+The library prompt no longer offers the model a list of categories to choose from. It
+produced confident miscategorisation: a library of request and response schemas was
+described as an outbound HTTP client, because its classes are named for the calls they
+model.
+
+### An embedding change takes effect
+
+`EMBED_CHARS`, `EMBED_VOCAB_CHARS` and `EMBED_PATHS` were silent no-ops. They decide what
+`_embed_text` hands the embedder, no hash covered them, so changing one left every stored
+hash matching, every object skipped, and every vector as it was. The run reported success.
+
+Enrichments now carry an embed hash beside the content hash. When the content hash matches
+and the embed hash does not, the summary already on disk is re-embedded and the model is
+never called. Folding the two together would have worked and cost the wrong thing: a
+fleet-wide re-summarise to change a layout decision that needs no model. An existing index
+has the column added by migration and re-embeds once.
+
+`TOKENS` is still outside both hashes, so changing a summary budget still needs a
+`PROMPT_VERSION` bump to take effect. See #73.
+
 ### An empty semantic search says which kind of empty it is
 
 `discover_libraries`, `discover_services` and `discover_interfaces` returned
