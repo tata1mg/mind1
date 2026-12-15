@@ -765,7 +765,7 @@ def test_the_library_prompt_asks_for_capability_groups_and_disambiguation(tmp_pa
     s.commit()
     prompt, _, _vocab, _plan = _lib_ground(s.get("library:httplib"), s)
     assert "Group" in prompt and "every group" in prompt
-    assert "in which direction" in prompt
+    assert "a client connects to something" in prompt
     # Still prose: the headings were removed deliberately and cost budget to reinstate.
     assert "no headings" in prompt
 
@@ -792,11 +792,14 @@ def test_the_embedded_window_covers_a_whole_library_summary():
     assert EMBED_CHARS - EMBED_VOCAB_CHARS >= 2000
 
 
-def test_the_library_prompt_does_not_hand_the_model_a_list_of_categories(tmp_path):
-    """Naming the categories to choose from produced confident miscategorisation: a library
-    of request and response schemas was described as an outbound HTTP client, because its
-    classes are named for the calls they model. The model is asked what the code shows
-    instead, and told not to assign a category when it does not show one."""
+def test_a_category_must_come_from_what_the_code_does_not_from_its_names(tmp_path):
+    """A library of request and response schemas was described as an outbound HTTP client,
+    because its classes are named for the calls they model.
+
+    Removing the list of categories fixed that and cost far more than it saved: the list is
+    where the words an engineer searches for came from, and without it summaries stopped
+    saying "HTTP client" at all. The guard is against reading a kind off a name, not
+    against naming kinds."""
     from mind1.enrich.enrich import _lib_ground
 
     s = SqliteStore(":memory:")
@@ -804,13 +807,14 @@ def test_the_library_prompt_does_not_hand_the_model_a_list_of_categories(tmp_pat
     s.upsert_object(_symbol("schemas", "schemas/apis/ads.py", "GetAdBrands", kind="class"))
     s.commit()
     prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
-    assert "do not assign it a category" in prompt
-    assert "an HTTP server framework, a cache client" not in prompt
+    assert "not from what its names suggest" in prompt
+    # The vocabulary that made summaries searchable in the first place.
+    assert "an outbound HTTP client" in prompt
 
 
-def test_the_library_prompt_asks_for_the_capabilities_first(tmp_path):
-    """What is embedded is the beginning of the summary, so a capability named only at the
-    end is not searchable however well it is described."""
+def test_the_library_prompt_does_not_invite_hedging_or_echo_itself(tmp_path):
+    """Telling the model to describe without assigning a kind produced "likely allows" and
+    "could be inferred", and its own framing came back inside the summary."""
     from mind1.enrich.enrich import _lib_ground
 
     s = SqliteStore(":memory:")
@@ -818,7 +822,8 @@ def test_the_library_prompt_asks_for_the_capabilities_first(tmp_path):
     s.upsert_object(_symbol("schemas", "schemas/a.py", "Thing", kind="class"))
     s.commit()
     prompt, _, _vocab, _plan = _lib_ground(s.get("library:schemas"), s)
-    assert "Open with one sentence naming every capability group" in prompt
+    assert "rather than writing that it likely or seemingly does something" in prompt
+    assert "no repeating these instructions" in prompt
 
 
 def test_widening_the_window_re_embeds_without_paying_the_model_again(monkeypatch):

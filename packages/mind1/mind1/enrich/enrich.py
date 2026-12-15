@@ -45,7 +45,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: kind still on its first prompt hashes exactly as it did before versioning existed, so
 #: adding this mechanism did not by itself invalidate every stored summary. On one private
 #: fleet that distinction is about fifteen thousand LLM calls.
-PROMPT_VERSION = {"interface": "1", "service": "3", "library": "5"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "6"}
 
 
 def _version_of(kind: str) -> list[str]:
@@ -581,18 +581,22 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
         prompt += ["", "  (nothing discovered)"]
     prompt += ["",
                "Describe what this library provides. Group the surface above by capability "
-               "and cover every group: walking the list in the order it is given spends "
+               "and cover every group, naming the kind of thing each one is: an outbound "
+               "HTTP client, an HTTP server framework, a cache client, logging, "
+               "configuration, and so on. Walking the list in the order it is given spends "
                "the answer on whatever happens to come first and leaves later capabilities "
-               "undescribed. Open with one sentence naming every capability group, then "
-               "take each in turn: a capability named only near the end may fall outside "
-               "the window that is searched, and cannot then be found at all. "
-               "Where a name is ambiguous on its own, say what the code shows "
-               "it works with and in which direction, so that a client calling out over "
-               "HTTP and a client talking to a cache do not read alike. Where the code "
-               "does not show that, describe what it does and do not assign it a "
-               "category. Name the domain concepts and the problems it solves, in the "
+               "undescribed. Where a word is ambiguous on its own, say which kind it is: a "
+               "client connects to something, so say what, and a wrapper wraps something, "
+               "so say what. Take that from what the code does, not from what its names "
+               "suggest: classes named for the calls they model are a description of a "
+               "request or a response, and are not themselves a client. Where you cannot "
+               "tell, say what it is plainly and leave the kind out, rather than writing "
+               "that it likely or seemingly does something. Name the domain concepts and "
+               "the problems it solves, in the "
                "words an engineer would search for. Continuous prose: no headings, no "
-               "lists, no preamble, no closing summary paragraph, and nothing that is not "
+               "lists, no preamble, no closing summary paragraph, no repeating these "
+               "instructions or the headings above back as part of the answer, and "
+               "nothing that is not "
                "supported by what you were given. Where the declared purpose and the "
                "observed surface disagree, follow the observed surface."]
     # Module names and exported symbol names are the vocabulary a summary will not fully
