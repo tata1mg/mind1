@@ -70,6 +70,16 @@ class SemanticStore(ABC):
     def enrichment_hashes(self, object_type: str, model: str) -> dict[str, str]:
         """object_id -> content_hash, for gating (skip re-enriching unchanged objects)."""
 
+    def enrichment_count(self, object_type: str, model: str) -> int:
+        """How many objects of this type are searchable.
+
+        Lets a caller tell an empty result that means "nothing matched" from one that means
+        "this kind was never enriched". Those are different answers and only one of them is
+        about the fleet. The default is correct for any backend; SqliteStore counts in SQL
+        rather than materialising every hash.
+        """
+        return len(self.enrichment_hashes(object_type, model))
+
     @abstractmethod
     def search(self, vector: list[float], object_type: str, model: str,
                limit: int = 5) -> list[tuple[str, float]]:

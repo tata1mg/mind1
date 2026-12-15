@@ -26,6 +26,19 @@ class DiscoveryService:
                               "and start the server with --embed-model"}
         vec = self.embedder.embed([query])[0]
         hits = self.semantic.search(vec, object_type, self.embedder.model, limit)
+        # An empty hit list has two causes and a caller cannot tell them apart from the
+        # result alone. Nothing scored, which is a fact about the fleet, or this kind holds
+        # no vectors at all, which is a fact about the index. Reporting the second as a
+        # successful empty search reads as "this fleet has no such thing", which is a much
+        # stronger claim than the index can support, and it hides an enrich run that never
+        # covered the kind.
+        indexed = self.semantic.enrichment_count(object_type, self.embedder.model)
+        if not indexed:
+            return {"status": "unavailable", "query": query, "count": 0, "indexed": 0,
+                    "reason": f"no {object_type} summaries in this index, so nothing can "
+                              f"match. The index may hold {object_type} objects that "
+                              f"`mind1 enrich` has not covered; this is not evidence that "
+                              f"the fleet has no {object_type}."}
         results = []
         for oid, score in hits:
             obj = self.knowledge.get(oid)
@@ -34,4 +47,8 @@ class DiscoveryService:
                             "summary": self.semantic.summary_of(oid)
                             if hasattr(self.semantic, "summary_of") else None,
                             "score": round(score, 4)})
-        return {"status": "ok", "query": query, "count": len(results), "results": results}
+        return {"status": "ok", "query": query, "count": len(results),
+                # How many objects of this kind the query was scored against. An agent
+                # reading three results cannot otherwise tell a shortlist out of thousands
+                # from the whole of a small corpus.
+                "indexed": indexed, "results": results}
