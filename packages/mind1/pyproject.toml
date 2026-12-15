@@ -30,7 +30,11 @@ dependencies = ["pyyaml>=6.0"]
 # `callgraph` is the same set as `symbols` because the call graph is built on the symbol
 # index; it stays as its own name because that is what the docs and CONTRIBUTING tell
 # people to install, and it refers to `symbols` so the two cannot drift apart.
-symbols = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.9.0"]
+# tree-sitter-language-pack is held below 1.24. From that release it stopped shipping the
+# grammars and fetches them from a GitHub release on first use, which makes indexing need
+# network access and fail on a host that has none. 2.0 is a different library reusing the
+# name: it has no `get_parser`, so every adapter silently extracts nothing.
+symbols = ["tree-sitter>=0.23", "tree-sitter-language-pack>=0.9.0,<1.24"]
 callgraph = ["mind1[symbols]"]
 # The MCP server. Pinned <2.0 (2.0 removed mcp.server.fastmcp).
 server = ["mcp>=1.2.0,<2.0"]
