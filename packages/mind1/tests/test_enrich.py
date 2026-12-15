@@ -926,3 +926,69 @@ def test_the_embed_version_follows_the_knobs_that_change_the_embedded_text(monke
     before = E._embed_version()
     monkeypatch.setattr(E, "EMBED_VOCAB_CHARS", E.EMBED_VOCAB_CHARS + 10)
     assert E._embed_version() != before
+
+
+def _captured_post(monkeypatch, module):
+    """Capture the request body a provider would send, without making one."""
+    sent = {}
+
+    def fake_post(url, payload, headers=None):
+        sent["url"], sent["payload"] = url, payload
+        return {"choices": [{"message": {"content": "a summary"},
+                             "finish_reason": "stop"}],
+                "response": "a summary", "done_reason": "stop"}
+
+    monkeypatch.setattr(module, "_post", fake_post)
+    return sent
+
+
+def test_summarising_is_deterministic_by_default(monkeypatch):
+    """A summary is an extraction, not a piece of writing. At the API default of 1.0 the
+    same code described itself differently on every regeneration, so a library's described
+    capabilities came and went between runs and no two runs could be compared."""
+    import importlib
+
+    P = importlib.import_module("mind1.enrich.providers")
+    sent = _captured_post(monkeypatch, P)
+    P.OpenAICompatLLM("m", "http://x", "k").complete("p", system="s", max_tokens=10)
+    assert sent["payload"]["temperature"] == 0
+
+
+def test_the_local_provider_is_deterministic_too(monkeypatch):
+    """Ollama takes these under `options`, not at the top level, so a value put in the
+    wrong place is accepted and ignored."""
+    import importlib
+
+    P = importlib.import_module("mind1.enrich.providers")
+    sent = _captured_post(monkeypatch, P)
+    P.OllamaLLM("m", "http://x").complete("p", max_tokens=10)
+    assert sent["payload"]["options"]["temperature"] == 0
+    assert "temperature" not in sent["payload"]
+
+
+def test_temperature_can_be_raised_to_sample_deliberately(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("MIND1_SUMMARY_TEMPERATURE", "0.7")
+    P = importlib.reload(importlib.import_module("mind1.enrich.providers"))
+    try:
+        sent = _captured_post(monkeypatch, P)
+        P.OpenAICompatLLM("m", "http://x").complete("p", max_tokens=10)
+        assert sent["payload"]["temperature"] == 0.7
+    finally:
+        monkeypatch.delenv("MIND1_SUMMARY_TEMPERATURE")
+        importlib.reload(P)
+
+
+def test_the_same_prompt_twice_gives_the_same_summary(monkeypatch):
+    """What determinism is actually for: two indexes built from one commit agree, and a
+    prompt change can be told apart from the resampling that used to come with it."""
+    import importlib
+
+    P = importlib.import_module("mind1.enrich.providers")
+    sent = _captured_post(monkeypatch, P)
+    llm = P.OpenAICompatLLM("m", "http://x")
+    llm.complete("same prompt", max_tokens=10)
+    first = dict(sent["payload"])
+    llm.complete("same prompt", max_tokens=10)
+    assert sent["payload"] == first

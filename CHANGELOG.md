@@ -54,6 +54,19 @@ for the calls they model describe a request or a response and are not themselves
 It also asks the model not to hedge when it cannot tell, and not to echo the prompt's own
 framing back inside the summary.
 
+### Summaries are reproducible
+
+Summarising ran at the provider's default temperature, which for an OpenAI-compatible API
+is 1.0. Every regeneration re-sampled every summary, so a library's described capabilities
+appeared and disappeared between runs with nothing about the code having changed, and a
+prompt change could not be separated from the resampling that came with it. On one private
+fleet that variation was about the size of the score gaps being compared, which made
+run-to-run comparison of ranking worthless without anyone being told.
+
+Temperature is now 0, with a seed where the provider honours one, both overridable. This
+buys repeatability rather than correctness: a wrong summary becomes reliably wrong, which
+is what makes it fixable, and two indexes built from one commit now agree.
+
 **Ranking is not fixed by this.** Cosine over summary-length text cannot separate "HTTP
 client" from "HTTP server": both are mostly the same words in the same proportions. A
 term-coverage reranker was tried and removed, because "Redis client" contains "client"

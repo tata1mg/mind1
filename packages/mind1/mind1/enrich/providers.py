@@ -127,6 +127,23 @@ class Answer(str):
         return self
 
 
+#: Sampling temperature for summarising, and the seed where a provider honours one.
+#:
+#: 0 by design. A summary is an extraction, not a piece of writing: the same code should
+#: describe itself the same way today and next week, and two indexes built from one commit
+#: should agree. At the API default of 1.0 they do not. Summaries were re-sampled on every
+#: regeneration, so a library's described capabilities came and went between runs, and a
+#: prompt change could not be told apart from the resampling that came with it. On one
+#: private fleet that noise was about the size of the score gaps being compared, which made
+#: a run-to-run comparison worthless without saying so.
+#:
+#: This buys repeatability, not correctness: a wrong summary becomes reliably wrong, which
+#: is what makes it fixable. Raise it only to sample deliberately, and expect every
+#: comparison across runs to stop meaning anything when you do.
+SUMMARY_TEMPERATURE = float(os.environ.get("MIND1_SUMMARY_TEMPERATURE", "0"))
+SUMMARY_SEED = int(os.environ.get("MIND1_SUMMARY_SEED", "0"))
+
+
 @runtime_checkable
 class LLMProvider(Protocol):
     def complete(self, prompt: str, *, system: Optional[str] = None,
@@ -148,7 +165,9 @@ class OllamaLLM:
 
     def complete(self, prompt: str, *, system: Optional[str] = None, max_tokens: int = 64) -> str:
         body = {"model": self.model, "prompt": prompt, "stream": False,
-                "options": {"num_predict": max_tokens}}
+                "options": {"num_predict": max_tokens,
+                            "temperature": SUMMARY_TEMPERATURE,
+                            "seed": SUMMARY_SEED}}
         if system:
             body["system"] = system
         r = _post(f"{self.base_url}/api/generate", body)
@@ -186,8 +205,12 @@ class OpenAICompatLLM:
     def complete(self, prompt: str, *, system: Optional[str] = None, max_tokens: int = 64) -> str:
         msgs = ([{"role": "system", "content": system}] if system else []) + \
                [{"role": "user", "content": prompt}]
+        # `seed` is best-effort everywhere it exists and absent from some
+        # OpenAI-compatible servers, which ignore unknown fields. Temperature is what
+        # actually carries this; the seed only pins what is left.
         r = _post(f"{self.base_url}/chat/completions",
-                  {"model": self.model, "messages": msgs, "max_tokens": max_tokens},
+                  {"model": self.model, "messages": msgs, "max_tokens": max_tokens,
+                   "temperature": SUMMARY_TEMPERATURE, "seed": SUMMARY_SEED},
                   headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None)
         choice = r["choices"][0]
         return Answer((choice["message"]["content"] or "").strip(),
