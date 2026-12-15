@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..codebase import codebase_of, interface_prefix, symbol_prefix
@@ -44,7 +45,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: kind still on its first prompt hashes exactly as it did before versioning existed, so
 #: adding this mechanism did not by itself invalidate every stored summary. On one private
 #: fleet that distinction is about fifteen thousand LLM calls.
-PROMPT_VERSION = {"interface": "1", "service": "3", "library": "3"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "4"}
 
 
 def _version_of(kind: str) -> list[str]:
@@ -67,7 +68,12 @@ KINDS = ("interface", "service", "library")
 TOKENS = {
     "interface": int(os.environ.get("MIND1_SUMMARY_TOKENS_INTERFACE", "48")),
     "service": int(os.environ.get("MIND1_SUMMARY_TOKENS_SERVICE", "900")),
-    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "500")),
+    # 500 was not enough to describe a large library and the answer was cut off partway
+    # through, which does not show: a truncated answer is trimmed back to its last whole
+    # sentence, so the stored text ends cleanly and reads as a finished description. A
+    # library that exported an outbound HTTP client had it summarised away entirely, and
+    # the same library at 900 names it. Same shape as the service budget, same fix.
+    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "900")),
     "family": int(os.environ.get("MIND1_SUMMARY_TOKENS_FAMILY", "80")),
 }
 #: Hard cap on stored text, in characters, after generation. Roughly four characters per
@@ -244,6 +250,40 @@ def _names(exported: list[str]) -> list[str]:
     as it was.
     """
     return [e.split()[0] for e in exported if e.strip()]
+
+
+#: Split an identifier where a reader would: `BaseAPIClient` -> `Base API Client`, and
+#: `retry_with_backoff` -> `retry with backoff`. The second alternative is what keeps an
+#: acronym run together, so `APIClient` does not become `A P I Client`.
+_WORD_EDGE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+
+
+def _name_words(exported: list[str]) -> list[str]:
+    """Exported names as words to search on, for the embedded text.
+
+    A name is often the only place a capability is stated plainly. A library exporting
+    `BaseAPIClient` is the best answer in a fleet to a question about HTTP clients, and
+    whether it won depended entirely on whether its summary happened to use the words the
+    asker typed. The name itself was in the prompt and in the index but not in the vector.
+
+    Split rather than passed through, because an identifier is not what anyone types. The
+    whole qualname is used, not its last part: `ClusterClient.get` says what it is, and
+    `get` on its own says nothing. A name whose last part is private is dropped, since
+    `_exported` ranks those last rather than excluding them.
+
+    Order is kept and duplicates dropped: the vocabulary is fitted into whatever room the
+    summary leaves, and `_exported` already put the most public names first.
+    """
+    out, seen = [], set()
+    for name in _names(exported):
+        if name.rsplit(".", 1)[-1].startswith("_"):
+            continue
+        phrase = " ".join(_WORD_EDGE.sub(" ", name.replace("_", " ").replace(".", " ")).split())
+        key = phrase.lower()
+        if phrase and key not in seen:
+            seen.add(key)
+            out.append(phrase)
+    return out
 
 
 def _dependents(knowledge, obj) -> list[str]:
@@ -510,18 +550,26 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
     if not exported:
         prompt += ["", "  (nothing discovered)"]
     prompt += ["",
-               "Describe what this library provides. Cover each distinct capability above, "
-               "not just the first few. Name the domain concepts and the problems it "
-               "solves, in the words an engineer would search for. Continuous prose: no "
-               "headings, no lists, no preamble, no closing summary paragraph, and "
-               "nothing that is not supported "
-               "by what you were given. Where the declared purpose and the observed "
-               "surface disagree, follow the observed surface."]
-    # Module names are the vocabulary a summary will not fully contain, so they ride along
-    # in the embedded text the way endpoint paths do for a service.
+               "Describe what this library provides. Group the surface above by capability "
+               "and cover every group, naming the kind of thing each one is: an outbound "
+               "HTTP client, an HTTP server framework, a cache client, logging, "
+               "configuration, and so on. Walking the list in the order it is given spends "
+               "the answer on whatever happens to come first and leaves later capabilities "
+               "undescribed. Where a word is ambiguous on its own, say which kind it is: a "
+               "client connects to something, so say what, and a wrapper wraps something, "
+               "so say what. Name the domain concepts and the problems it solves, in the "
+               "words an engineer would search for. Continuous prose: no headings, no "
+               "lists, no preamble, no closing summary paragraph, and nothing that is not "
+               "supported by what you were given. Where the declared purpose and the "
+               "observed surface disagree, follow the observed surface."]
+    # Module names and exported symbol names are the vocabulary a summary will not fully
+    # contain, so they ride along in the embedded text the way endpoint paths do for a
+    # service. The names matter on their own: a class called BaseAPIClient is the strongest
+    # evidence a library has for a query about HTTP clients, and until it was carried here
+    # it contributed nothing to the ranking however the prose happened to be worded.
     return ("\n".join(prompt),
             _hash(*_version_of("library"), slug, *_names(exported), claims_hash),
-            " ".join(modules), None)
+            " ".join(modules + _name_words(exported)), None)
 
 
 def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic):

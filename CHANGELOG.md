@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Library summaries describe the whole library, and names are searchable
+
+Two faults kept a library out of its own search results. They are independent, and each
+one alone was enough to lose it.
+
+**The summary stopped partway through.** The library budget was 500 tokens against a prompt
+asking the model to cover every capability it was shown. A large library has more surface
+than that, so the answer was cut off, and a cut-off answer is trimmed back to its last
+whole sentence: the stored text ends cleanly and reads as a finished description. On one
+private deployment a library exporting a public outbound HTTP client had it summarised away
+entirely, and a query for "http client" ranked it 6th of 14, below two libraries that are
+not HTTP clients. The budget is now 900, matching the service budget that was raised for
+the same reason, and the prompt asks for capabilities grouped by what kind of thing each
+one is rather than walked in list order. Where a word is ambiguous on its own the prompt
+asks the model to say which kind it means, so "client classes" becomes a Redis client or
+an HTTP client.
+
+**Exported names were not in the text that gets searched.** A library's vector was built
+from its summary plus its top-level module names. The names of the classes and functions it
+exports were in the prompt and in the index but never in the vector, so a class named for
+exactly the capability someone searched for contributed nothing to the ranking. Exported
+names now ride along with the module names, split into words: `BaseAPIClient` is embedded
+as `Base API Client`, because an identifier is not what anyone types. The whole qualified
+name is used, since `ClusterClient.get` says what it is and `get` does not.
+
+`PROMPT_VERSION["library"]` moves to `"4"`, which is what makes the first fix take effect.
+The content hash covers the prompt version, the slug, the exported names and the README,
+but not the output budget, so raising the budget alone would leave every stored hash as it
+was and skip every library. Existing library summaries are regenerated on the next enrich
+run; nothing else is.
+
 ### An empty semantic search says which kind of empty it is
 
 `discover_libraries`, `discover_services` and `discover_interfaces` returned

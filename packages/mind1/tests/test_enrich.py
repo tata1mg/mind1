@@ -672,3 +672,99 @@ def test_enrichment_count_is_per_kind_and_model():
     assert s.enrichment_count("library", "fake-embed") == 2
     assert s.enrichment_count("interface", "fake-embed") == 0
     assert s.enrichment_count("library", "another-model") == 0
+
+
+def test_a_librarys_exported_names_are_searchable(tmp_path):
+    """The vector is built from the vocabulary, so a name that never reaches it cannot be
+    matched however exactly it answers the query. A library exporting `BaseAPIClient` is
+    the best answer in a fleet to a question about HTTP clients, and used to depend on
+    whether its summary happened to use the asker's words."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/api_clients/clients.py", "BaseAPIClient",
+                            kind="class"))
+    s.commit()
+    _, _, vocab, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert "Base API Client" in vocab
+
+
+def test_exported_names_are_split_into_words_not_passed_through():
+    """An identifier is not what anyone types. Embedding `BaseAPIClient` whole puts a token
+    in the vector that no query contains."""
+    from mind1.enrich.enrich import _name_words
+
+    words = _name_words(["  BaseAPIClient (class) in a.py",
+                         "  retry_with_backoff (function) in b.py",
+                         "  HTTPServer (class) in c.py"])
+    assert "Base API Client" in words
+    assert "retry with backoff" in words
+    # The acronym stays together: HTTPServer is not "H T T P Server".
+    assert "HTTP Server" in words
+
+
+def test_a_qualified_name_keeps_the_part_that_carries_meaning():
+    """`ClusterClient.get` says what it is and `get` on its own says nothing, so the whole
+    qualname is used rather than its last part."""
+    from mind1.enrich.enrich import _name_words
+
+    assert _name_words(["  ClusterClient.get (method) in r.py"]) == ["Cluster Client get"]
+
+
+def test_a_private_name_is_not_searchable():
+    """`_exported` ranks private names last rather than excluding them, so the filter has
+    to be here or a leading underscore ends up in the vector."""
+    from mind1.enrich.enrich import _name_words
+
+    assert _name_words(["  _internal_cache (function) in a.py",
+                        "  Public (class) in b.py"]) == ["Public"]
+
+
+def test_exported_names_do_not_displace_the_module_vocabulary(tmp_path):
+    """Both ride along in the embedded text. Adding names must not cost the module names
+    that were already carrying a library's path vocabulary."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/api_clients/clients.py", "BaseAPIClient",
+                            kind="class"))
+    s.commit()
+    _, _, vocab, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert "api_clients" in vocab and "Base API Client" in vocab
+
+
+def test_the_library_budget_is_large_enough_to_describe_a_library():
+    """At 500 a large library's answer was cut off partway through its capabilities, and a
+    truncated answer is trimmed back to a whole sentence, so the loss does not show in the
+    stored text. The service budget was raised for the same reason."""
+    from mind1.enrich.enrich import TOKENS
+
+    assert TOKENS["library"] >= 900
+
+
+def test_the_library_prompt_version_moved_with_the_budget():
+    """The content hash covers the prompt version, the slug, the exported names and the
+    README, but not the output budget. Raising the budget alone leaves every stored hash
+    as it was, so every library is skipped and nothing regenerates."""
+    from mind1.enrich.enrich import PROMPT_VERSION
+
+    assert PROMPT_VERSION["library"] != "3"
+
+
+def test_the_library_prompt_asks_for_capability_groups_and_disambiguation(tmp_path):
+    """Walking the symbol list in order spends the answer on whatever sorts first. Naming
+    the kind of thing each group is also gives an ambiguous query something to match: a
+    summary saying "client classes" does not distinguish a Redis client from an HTTP one."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/clients.py", "BaseAPIClient", kind="class"))
+    s.commit()
+    prompt, _, _vocab, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert "Group" in prompt and "every group" in prompt
+    assert "a client connects to something" in prompt
+    # Still prose: the headings were removed deliberately and cost budget to reinstate.
+    assert "no headings" in prompt
