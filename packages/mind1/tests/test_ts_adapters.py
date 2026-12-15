@@ -136,3 +136,74 @@ export default (app: Express, admin: Router) => {
 ''')
     found = {(i.method, i.path) for i in TSWebAdapter().discover(tmp_path)}
     assert found == {("GET", "/login"), ("POST", "/orders"), ("DELETE", "/orders/:id")}
+
+
+# --- proxy mounts --------------------------------------------------------------------
+#
+# A Node BFF states its dependencies by forwarding to them. `proxy(...)` is neither a verb
+# call nor a `fetch`, so it used to be dropped before the skipped-site record, which made
+# the idiom invisible rather than merely unresolved: a BFF built this way had almost no
+# outbound calls mind1 could see, and the edges that survived were whatever generic paths
+# happened to match.
+
+_PROXY_CONTROLLER = '''
+import proxy = require('express-http-proxy');
+import config from '../config/serverConfig';
+
+export function notificationProxy() {
+  return proxy(config.base_notification_url, {
+    reqAsBuffer: true,
+  });
+}
+'''
+
+
+def _sites(tmp_path, text, name="server/notification_controller.ts"):
+    f = tmp_path / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+    skipped: list = []
+    ts_outbound(tmp_path, skipped)
+    return skipped
+
+
+def test_a_proxy_mount_is_recorded_with_the_key_that_names_its_target(tmp_path):
+    sites = _sites(tmp_path, _PROXY_CONTROLLER)
+    assert [(s.reason, s.expr) for s in sites] == [("proxy-mount", "base_notification_url")]
+
+
+def test_a_proxy_factory_is_recognised_by_its_import_not_its_name(tmp_path):
+    """A function called `proxy` from somewhere else is an ordinary function. Matching on
+    the name would make every one of them an outbound call."""
+    sites = _sites(tmp_path, _PROXY_CONTROLLER.replace("express-http-proxy", "./helpers"))
+    assert sites == []
+
+
+def test_a_named_proxy_import_is_recognised_too(tmp_path):
+    sites = _sites(tmp_path, '''
+import { createProxyMiddleware } from 'http-proxy-middleware';
+import config from './config';
+export const mw = () => createProxyMiddleware(config.orders_url, {});
+''')
+    assert [(s.reason, s.expr) for s in sites] == [("proxy-mount", "orders_url")]
+
+
+def test_a_renamed_proxy_import_is_followed(tmp_path):
+    sites = _sites(tmp_path, '''
+import { createProxyMiddleware as mw } from 'http-proxy-middleware';
+import config from './config';
+export const p = () => mw(config.orders_url, {});
+''')
+    assert [s.expr for s in sites] == ["orders_url"]
+
+
+def test_ordinary_function_calls_are_not_recorded_as_unresolved_sites(tmp_path):
+    """The gate is an import, not a name. `_CLIENT_HINTS` was tried here and matched
+    `response(...)` and `errorToShow(...)` as substrings, 278 of them against 31 real
+    mounts in one private fleet's admin UI."""
+    sites = _sites(tmp_path, '''
+const msg = errorToShow(error?.response?.data);
+const r = response(FieldTypes.TEXT);
+const api = apiHelper(metaData.page);
+''')
+    assert sites == []

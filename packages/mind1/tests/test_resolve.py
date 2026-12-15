@@ -365,3 +365,106 @@ def test_config_declared_edges_and_corroboration():
     api = [e for e in s.edges_of("service:api", "both") if e.relationship == "calls"]
     assert web[0].metadata["confidence"] == "config"
     assert api[0].metadata["confidence"] == "corroborated"
+
+
+# --- a target whose address is injected at deploy time ------------------------------------
+#
+# A template config names every peer in a key and none of them in a value. `HostBinding`
+# has carried a `placeholder` flag and `KeyNameResolver` has existed for exactly that case,
+# but `config_hosts` discarded the binding before either could see it, so the last resort
+# in the resolver chain was unreachable for the case it was written for.
+
+def test_a_blank_address_is_kept_so_the_key_can_identify_the_target(tmp_path):
+    import json as _json
+
+    from mind1.adapters.hosts import config_hosts
+    (tmp_path / "config_template.json").write_text(_json.dumps({
+        "server": {
+            "base_notification_url": "",        # injected at deploy time
+            "labs_api_url": "https://labs.example.com",
+            "base_site_url": "0.0.0.0",         # own bind address
+        }}))
+    got = {b.key: b.placeholder for b in config_hosts(tmp_path)}
+    assert got["server.base_notification_url"] is True
+    assert got["server.labs_api_url"] is False
+
+
+def test_a_blank_address_under_a_bare_key_names_nothing_and_is_dropped(tmp_path):
+    """`URL = ""` is this service's own address as often as a peer's, and with no value
+    and no service token in the key there is nothing to tell them apart."""
+    import json as _json
+
+    from mind1.adapters.hosts import config_hosts
+    (tmp_path / "config.json").write_text(_json.dumps(
+        {"URL": "", "HOST": "", "BASE_URL": "", "ORDERS_URL": ""}))
+    assert [b.key for b in config_hosts(tmp_path)] == ["ORDERS_URL"]
+
+
+def test_a_present_but_unreadable_address_is_still_dropped(tmp_path):
+    """Different from blank: it was written to say something and we could not read it, so
+    guessing from the key would override evidence rather than stand in for its absence."""
+    import json as _json
+
+    from mind1.adapters.hosts import config_hosts
+    (tmp_path / "config.json").write_text(_json.dumps({"ORDERS_HOST": "   "}))
+    assert [b.key for b in config_hosts(tmp_path)] == ["ORDERS_HOST"]
+
+
+def test_a_blank_datastore_address_is_not_a_service_call(tmp_path):
+    import json as _json
+
+    from mind1.adapters.hosts import config_hosts
+    (tmp_path / "config.json").write_text(_json.dumps({
+        "DATABASE": {"ORDERS_DATABASE": {"DB_HOST": ""}},
+        "ORDERS": {"HOST": ""},
+    }))
+    assert [b.key for b in config_hosts(tmp_path)] == ["ORDERS.HOST"]
+
+
+# --- the `base_<service>_url` naming convention -------------------------------------------
+
+def test_key_name_resolves_through_a_generic_leading_word():
+    from mind1.adapters.hosts import KeyNameResolver
+    r = KeyNameResolver()
+    ctx = _ctx({"orders", "content_service"})
+    assert r.resolve(_b("", "base_orders_url"), ctx) == "orders"
+    assert r.resolve(_b("", "api_orders_host"), ctx) == "orders"
+    # the anchor still holds for a word that is not generic
+    assert r.resolve(_b("", "user_generated_content_service_url"), ctx) is None
+
+
+def test_key_name_resolves_a_name_with_its_tail_left_off_only_when_unambiguous():
+    from mind1.adapters.hosts import KeyNameResolver
+    r = KeyNameResolver()
+    assert r.resolve(_b("", "base_notifications_url"),
+                     _ctx({"notifications_core", "orders"})) == "notifications_core"
+    # a second service extending the same key makes it a guess, so it stops answering
+    assert r.resolve(_b("", "base_notifications_url"),
+                     _ctx({"notifications_core", "notifications_worker"})) is None
+
+
+def test_a_remainder_that_names_nothing_is_not_a_match():
+    """`base_api_url` reduces to `api`, which extends any service named that way."""
+    from mind1.adapters.hosts import KeyNameResolver
+    assert KeyNameResolver().resolve(_b("", "base_api_url"),
+                                     _ctx({"api_gateway", "orders"})) is None
+
+
+def test_partial_matching_applies_to_the_leaf_key_not_its_ancestors():
+    """An ancestor names the section the key sits in. `SUPPLIER.CSV_HEADERS.ADDRESS` is a
+    column heading, and reading it as a dependency on `supplier_bridge` invents an edge."""
+    from mind1.adapters.hosts import KeyNameResolver
+    r = KeyNameResolver()
+    ctx = _ctx({"supplier_bridge", "orders"})
+    assert r.resolve(_b("", "SUPPLIER.CSV_HEADERS.ORDERS_HOST"), ctx) == "orders"
+    # `supplier` extends `supplier_bridge`, which only partial matching would accept
+    assert r.resolve(_b("", "SUPPLIER.SOME_HOST"), ctx) is None
+
+
+def test_a_datastore_named_after_a_service_is_not_an_edge_to_it():
+    """`REDIS_CACHE_HOSTS.<service>.REDIS_HOST` is a cache instance, not an HTTP call."""
+    from mind1.adapters.hosts import KeyNameResolver
+    r = KeyNameResolver()
+    ctx = _ctx({"scheduler", "orders"})
+    assert r.resolve(_b("localhost", "REDIS_CACHE_HOSTS.scheduler.REDIS_HOST"), ctx) is None
+    assert r.resolve(_b("localhost", "SCHEDULER.HOST"), ctx) == "scheduler"
