@@ -921,3 +921,76 @@ def test_the_embed_version_follows_the_knobs_that_change_the_embedded_text(monke
     before = E._embed_version()
     monkeypatch.setattr(E, "EMBED_VOCAB_CHARS", E.EMBED_VOCAB_CHARS + 10)
     assert E._embed_version() != before
+
+
+def _lib_with_summary(store, slug, summary, vec):
+    """A library plus a stored enrichment, so discovery has something to rerank."""
+    store.upsert_object(KnowledgeObject("library", slug, slug, None, "unknown", "static",
+                                        "index", None, None, {}))
+    store.upsert_enrichment(f"library:{slug}", "library", "fake-embed", len(vec),
+                            summary, f"h-{slug}", vec, "e1")
+
+
+def test_a_server_framework_does_not_outrank_a_client_for_a_client_query():
+    """Cosine over summary-length text cannot separate "HTTP client" from "HTTP server":
+    both are mostly the same words. The words themselves can, and a summary that never
+    says "client" should not win a query asking for one."""
+    from mind1.service.discovery import DiscoveryService
+
+    s = SqliteStore(":memory:")
+    # Identical vectors, so the embedding expresses no preference at all and the ordering
+    # is decided entirely by what the summaries say.
+    _lib_with_summary(s, "server_fw", "Hosts HTTP endpoints. An HTTP server framework.",
+                      [1.0, 0.0, 0.0, 0.0, 0.0])
+    _lib_with_summary(s, "caller", "An outbound HTTP client for calling other services.",
+                      [1.0, 0.0, 0.0, 0.0, 0.0])
+    s.commit()
+
+    class Q:
+        model = "fake-embed"
+
+        def embed(self, texts):
+            return [[1.0, 0.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    res = DiscoveryService(s, s, Q()).discover("http client", "library", limit=2)
+    assert [r["id"] for r in res["results"]][0] == "library:caller"
+    assert res["results"][0]["term_coverage"] > res["results"][1]["term_coverage"]
+
+
+def test_a_result_says_how_much_came_from_meaning_and_how_much_from_words():
+    """A blended score a caller cannot decompose is a number they have to trust. Both parts
+    are reported so the order can be checked rather than believed."""
+    from mind1.service.discovery import DiscoveryService
+
+    s = SqliteStore(":memory:")
+    _lib_with_summary(s, "caller", "An outbound HTTP client.", [1.0, 0.0, 0.0, 0.0, 0.0])
+    s.commit()
+
+    class Q:
+        model = "fake-embed"
+
+        def embed(self, texts):
+            return [[1.0, 0.0, 0.0, 0.0, 0.0] for _ in texts]
+
+    r = DiscoveryService(s, s, Q()).discover("http client", "library", limit=1)["results"][0]
+    assert "similarity" in r and "term_coverage" in r
+    assert r["score"] >= r["similarity"]
+
+
+def test_coverage_counts_distinct_words_not_repetitions():
+    """Rewarding frequency would promote a library exporting a dozen classes that share a
+    word in their names, which is the problem this exists to solve."""
+    from mind1.service.discovery import _coverage, _terms
+
+    once = _coverage(_terms("http client"), "an outbound http client")
+    many = _coverage(_terms("http client"), "client client client http client client")
+    assert once == 1.0 and many == 1.0
+
+
+def test_reranking_cannot_float_something_the_embedding_rejected():
+    """The weight is small on purpose. Term coverage breaks ties cosine cannot; it does not
+    overturn cosine, or a summary that happens to use the query's words beats one that is
+    actually about them."""
+    from mind1.service.discovery import RERANK_WEIGHT
+
+    assert RERANK_WEIGHT <= 0.1
