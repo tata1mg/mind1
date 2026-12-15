@@ -45,7 +45,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: kind still on its first prompt hashes exactly as it did before versioning existed, so
 #: adding this mechanism did not by itself invalidate every stored summary. On one private
 #: fleet that distinction is about fifteen thousand LLM calls.
-PROMPT_VERSION = {"interface": "1", "service": "3", "library": "6"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "7"}
 
 
 def _version_of(kind: str) -> list[str]:
