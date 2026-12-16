@@ -1,0 +1,26 @@
+packages/mind1/mind1/enrich/enrich.py
+  s_d5ea2fae8a9c21::t_481468e924ac45 133,144-148,150,787
+  s_d5ea2fae8a9c21::t_66911cefa8eaa9 741,743
+packages/mind1/tests/test_enrich.py
+  s_d5ea2fae8a9c21::t_9047bec45b4a48 909,916,918-919
+  s_d5ea2fae8a9c21::t_a9e81d4a432959 910-915,917,920-928,930-934
+  s_d5ea2fae8a9c21::t_5c8d6732f608de 929
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_50a485e14585b9 60-65
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "015bc354fcfd1d566e830e433a70afecf9f0a74d",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
