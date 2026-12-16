@@ -57,9 +57,12 @@ prose happened to use the asker's words.
 Exported names now ride along with the module names. `_embed_text` fits the pieces rather
 than concatenating and clipping, so this does not cost the module vocabulary its place.
 
-This changes the embedded text and not the summary, so on an index built before #73 it
-needs a `PROMPT_VERSION` bump to apply. With #73 it is picked up by a re-embed, which costs
-no LLM calls.
+Applying this needed a second fix. The embed hash covered the three settings that decide
+how the embedded text is laid out, and not the vocabulary itself, so a change to what rides
+along in it matched both gates and was skipped. The vocabulary is derived rather than
+written: adding a public class alters no prompt and no summary, so nothing else notices.
+The embed hash covers it now, which means a change of this kind costs a re-embed and no
+model calls.
 
 ### An empty semantic search says which kind of empty it is
 

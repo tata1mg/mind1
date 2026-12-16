@@ -906,3 +906,29 @@ def test_the_vocabulary_and_the_content_hash_read_the_same_names(tmp_path):
     _, h2, v2, _plan = _lib_ground(s.get("library:httplib"), s)
     assert h2 != h1
     assert "Second" in v2 and "Second" not in v1
+
+def test_changing_only_the_vocabulary_re_embeds_without_calling_the_model(monkeypatch):
+    """The vocabulary is part of the embedded text, so a change to it has to reach the
+    index. Nothing else notices one. It is derived rather than written, so a library that
+    gains a public class alters no prompt and no summary, and the content hash does not
+    see it. Covering only the layout knobs here left both gates matching, the object
+    skipped, and the new name absent from the vector it was added for."""
+    import importlib
+
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    s = _store_with_ifaces()
+    llm = FakeLLM()
+    r1 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r1["generated"] == 2
+    calls = llm.calls
+
+    original = E._iface_ground
+    monkeypatch.setattr(
+        E, "_iface_ground",
+        lambda obj: (lambda t: (t[0], t[1], t[2] + " extra_vocabulary"))(original(obj)))
+
+    r2 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r2["reembedded"] == 2
+    assert r2["generated"] == 0 and r2["skipped"] == 0
+    assert llm.calls == calls, "a vocabulary change must not cost a summary"
