@@ -16,6 +16,19 @@ has the column added by migration and re-embeds once.
 
 `TOKENS` is still outside both hashes, so changing a summary budget still needs a
 `PROMPT_VERSION` bump to take effect.
+### A library summary describes the whole library
+
+The budget for a library summary was 500 tokens against a prompt asking the model to cover
+every capability it was shown. A large library has more surface than that, so the answer
+was cut off, and the loss did not show: a truncated answer is trimmed back to its last
+whole sentence, so the stored text ends cleanly and reads as a finished description. On one
+private deployment a library exporting a public outbound HTTP client had it summarised away
+entirely, and no query for an HTTP client could reach it.
+
+The budget is 900, which is what the service budget was raised to for the same failure.
+`PROMPT_VERSION["library"]` moves with it: the content hash covers the prompt version, the
+slug, the exported names and the README, but not the budget, so without the bump every
+stored hash would still match and nothing would regenerate.
 
 ### An empty semantic search says which kind of empty it is
 
