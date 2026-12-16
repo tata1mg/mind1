@@ -775,3 +775,88 @@ def test_the_embed_version_follows_the_knobs_that_change_the_embedded_text(monke
     before = E._embed_version()
     monkeypatch.setattr(E, "EMBED_VOCAB_CHARS", E.EMBED_VOCAB_CHARS + 10)
     assert E._embed_version() != before
+def _captured_post(monkeypatch, module):
+    """Capture the request body a provider would send, without making one."""
+    sent = {}
+
+    def fake_post(url, payload, headers=None):
+        sent["url"], sent["payload"] = url, payload
+        return {"choices": [{"message": {"content": "a summary"},
+                             "finish_reason": "stop"}],
+                "response": "a summary", "done_reason": "stop"}
+
+    monkeypatch.setattr(module, "_post", fake_post)
+    return sent
+
+
+def test_summarising_is_deterministic_by_default(monkeypatch):
+    """A summary is an extraction, not a piece of writing. At the API default of 1.0 the
+    same code described itself differently on every regeneration, so a library's described
+    capabilities came and went between runs and no two runs could be compared."""
+    import importlib
+
+    P = importlib.import_module("mind1.enrich.providers")
+    sent = _captured_post(monkeypatch, P)
+    P.OpenAICompatLLM("m", "http://x", "k").complete("p", system="s", max_tokens=10)
+    assert sent["payload"]["temperature"] == 0
+
+
+def test_the_local_provider_is_deterministic_too(monkeypatch):
+    """Ollama takes these under `options`, not at the top level, so a value put in the
+    wrong place is accepted and ignored."""
+    import importlib
+
+    P = importlib.import_module("mind1.enrich.providers")
+    sent = _captured_post(monkeypatch, P)
+    P.OllamaLLM("m", "http://x").complete("p", max_tokens=10)
+    assert sent["payload"]["options"]["temperature"] == 0
+    assert "temperature" not in sent["payload"]
+
+
+def test_temperature_can_be_raised_to_sample_deliberately(monkeypatch):
+    import importlib
+
+    monkeypatch.setenv("MIND1_SUMMARY_TEMPERATURE", "0.7")
+    P = importlib.reload(importlib.import_module("mind1.enrich.providers"))
+    try:
+        sent = _captured_post(monkeypatch, P)
+        P.OpenAICompatLLM("m", "http://x").complete("p", max_tokens=10)
+        assert sent["payload"]["temperature"] == 0.7
+    finally:
+        monkeypatch.delenv("MIND1_SUMMARY_TEMPERATURE")
+        importlib.reload(P)
+
+
+def test_sampling_fields_can_be_left_out_entirely(monkeypatch):
+    """Sending temperature 0 is not the same as not sending temperature. A model that
+    accepts only its own default answers 400, and an HTTP error is not retried, so the run
+    ends on a setting the caller never chose. Empty is how such a model is used."""
+    import importlib
+
+    monkeypatch.setenv("MIND1_SUMMARY_TEMPERATURE", "")
+    monkeypatch.setenv("MIND1_SUMMARY_SEED", "")
+    P = importlib.reload(importlib.import_module("mind1.enrich.providers"))
+    try:
+        sent = _captured_post(monkeypatch, P)
+        P.OpenAICompatLLM("m", "http://x").complete("p", max_tokens=10)
+        assert "temperature" not in sent["payload"]
+        assert "seed" not in sent["payload"]
+
+        P.OllamaLLM("m", "http://x").complete("p", max_tokens=10)
+        assert "temperature" not in sent["payload"]["options"]
+        assert sent["payload"]["options"]["num_predict"] == 10
+    finally:
+        monkeypatch.delenv("MIND1_SUMMARY_TEMPERATURE")
+        monkeypatch.delenv("MIND1_SUMMARY_SEED")
+        importlib.reload(P)
+
+def test_an_unparsable_temperature_says_what_to_do():
+    """`float("")` raising at import turns a typo in an env file into a traceback from
+    inside the module, with nothing about the setting that caused it."""
+    import importlib
+
+    import pytest
+
+    P = importlib.import_module("mind1.enrich.providers")
+    with pytest.raises(ValueError, match="empty"):
+        P._optional("oops", float)

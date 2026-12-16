@@ -29,6 +29,23 @@ The budget is 900, which is what the service budget was raised to for the same f
 `PROMPT_VERSION["library"]` moves with it: the content hash covers the prompt version, the
 slug, the exported names and the README, but not the budget, so without the bump every
 stored hash would still match and nothing would regenerate.
+### Summaries are reproducible
+
+Summarising ran at the provider's default temperature, which for an OpenAI-compatible API
+is 1.0. Every regeneration re-sampled every summary, so a library's described capabilities
+appeared and disappeared between runs with nothing about the code having changed, and a
+prompt change could not be separated from the resampling that came with it. On one private
+fleet that variation was about the size of the score gaps being compared, which made
+run-to-run comparison of ranking worthless without anyone being told.
+
+Temperature is now 0, with a seed where the provider honours one. Both are overridable, and
+setting either to empty leaves that field out of the request, which is not the same as
+sending 0: a model that accepts only its own default refuses an explicit temperature, and
+that refusal is not retried.
+
+This buys repeatability rather than correctness. A wrong summary becomes reliably wrong,
+which is what makes it fixable. Temperature is not part of the content hash, so existing
+summaries keep the sampling they were written with until something else regenerates them.
 
 ### An empty semantic search says which kind of empty it is
 

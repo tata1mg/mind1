@@ -127,6 +127,50 @@ class Answer(str):
         return self
 
 
+def _optional(raw: str, cast):
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    try:
+        return cast(raw)
+    except ValueError:
+        raise ValueError(
+            f"expected a number or an empty value, got {raw!r}. Empty means the field is "
+            f"left out of the request, for a model that accepts only its own default."
+        ) from None
+
+
+#: Sampling temperature for summarising, and the seed where a provider honours one.
+#:
+#: 0 by design. A summary is an extraction, not a piece of writing: the same code should
+#: describe itself the same way today and next week, and two indexes built from one commit
+#: should agree. At the API default of 1.0 they do not. Summaries were re-sampled on every
+#: regeneration, so a library's described capabilities came and went between runs, and a
+#: prompt change could not be told apart from the resampling that came with it. On one
+#: private fleet that noise was about the size of the score gaps being compared, which made
+#: a run-to-run comparison worthless without saying so.
+#:
+#: This buys repeatability, not correctness: a wrong summary becomes reliably wrong, which
+#: is what makes it fixable. Raise it only to sample deliberately, and expect every
+#: comparison across runs to stop meaning anything when you do.
+#: Empty means "do not send the field at all", which is not the same as sending 0. Some
+#: models reject an explicit temperature and answer 400: OpenAI's reasoning models allow
+#: only their own default, and an HTTP error is not retried, so the whole run would end on
+#: a setting the caller never chose. Leaving the value empty is how those models are used.
+SUMMARY_TEMPERATURE = _optional(os.environ.get("MIND1_SUMMARY_TEMPERATURE", "0"), float)
+SUMMARY_SEED = _optional(os.environ.get("MIND1_SUMMARY_SEED", "0"), int)
+
+
+def _sampling() -> dict:
+    """The sampling fields to send, leaving out the ones set to empty."""
+    out = {}
+    if SUMMARY_TEMPERATURE is not None:
+        out["temperature"] = SUMMARY_TEMPERATURE
+    if SUMMARY_SEED is not None:
+        out["seed"] = SUMMARY_SEED
+    return out
+
+
 @runtime_checkable
 class LLMProvider(Protocol):
     def complete(self, prompt: str, *, system: Optional[str] = None,
@@ -148,7 +192,7 @@ class OllamaLLM:
 
     def complete(self, prompt: str, *, system: Optional[str] = None, max_tokens: int = 64) -> str:
         body = {"model": self.model, "prompt": prompt, "stream": False,
-                "options": {"num_predict": max_tokens}}
+                "options": {"num_predict": max_tokens, **_sampling()}}
         if system:
             body["system"] = system
         r = _post(f"{self.base_url}/api/generate", body)
@@ -186,8 +230,13 @@ class OpenAICompatLLM:
     def complete(self, prompt: str, *, system: Optional[str] = None, max_tokens: int = 64) -> str:
         msgs = ([{"role": "system", "content": system}] if system else []) + \
                [{"role": "user", "content": prompt}]
+        # `seed` is best-effort wherever it exists, and a server that validates unknown
+        # fields rather than ignoring them will refuse it. Temperature is what actually
+        # carries determinism; the seed only pins what is left. Both are omitted when set
+        # to empty, which is the escape hatch for a server that rejects either.
         r = _post(f"{self.base_url}/chat/completions",
-                  {"model": self.model, "messages": msgs, "max_tokens": max_tokens},
+                  {"model": self.model, "messages": msgs, "max_tokens": max_tokens,
+                   **_sampling()},
                   headers={"Authorization": f"Bearer {self.api_key}"} if self.api_key else None)
         choice = r["choices"][0]
         return Answer((choice["message"]["content"] or "").strip(),
