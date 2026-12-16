@@ -1,0 +1,30 @@
+packages/mind1/mind1/enrich/enrich.py
+  s_d5ea2fae8a9c21::t_1f4ce2ae8064c8 128-142,766-787
+  s_d5ea2fae8a9c21::t_9f67744d90fffe 704-705,726-727,739,748-753,762,847,854,863
+packages/mind1/tests/test_enrich.py
+  s_d5ea2fae8a9c21::t_c7a0d98c067053 675-777
+packages/mind1/mind1/store/base.py
+  s_d5ea2fae8a9c21::t_1dfb80fb9277b2 66,73-89
+  s_d5ea2fae8a9c21::t_6a4cadc0e592ee 90
+packages/mind1/mind1/store/sqlite.py
+  s_d5ea2fae8a9c21::t_1dfb80fb9277b2 78,168-175,543,546-547,550,552-553,563-565
+  s_d5ea2fae8a9c21::t_ec24786b5b61dd 566-568
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_76ee232b4639ab 5-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5ab976779c9824498eeb2a8c31f2757daa62cbdc",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
