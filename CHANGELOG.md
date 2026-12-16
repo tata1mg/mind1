@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### An embedding change takes effect
+
+`EMBED_CHARS`, `EMBED_VOCAB_CHARS` and `EMBED_PATHS` were silent no-ops. They decide what
+`_embed_text` hands the embedder, no hash covered them, so changing one left every stored
+hash matching, every object skipped, and every vector as it was. The run reported success.
+
+Enrichments now carry an embed hash beside the content hash. When the content hash matches
+and the embed hash does not, the summary already on disk is re-embedded and the model is
+never called. Folding the two together would have worked and cost the wrong thing: a
+fleet-wide re-summarise to change a layout decision that needs no model. An existing index
+has the column added by migration and re-embeds once.
+
+`TOKENS` is still outside both hashes, so changing a summary budget still needs a
+`PROMPT_VERSION` bump to take effect.
+
 ### An empty semantic search says which kind of empty it is
 
 `discover_libraries`, `discover_services` and `discover_interfaces` returned

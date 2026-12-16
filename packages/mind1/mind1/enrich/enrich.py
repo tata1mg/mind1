@@ -125,6 +125,21 @@ def _hash(*parts: str) -> str:
     return hashlib.sha1("|".join(p or "" for p in parts).encode()).hexdigest()[:16]
 
 
+def _embed_version() -> str:
+    """Which configuration `_embed_text` would assemble under right now.
+
+    Not part of the content hash on purpose. A content hash covers what a summary is made
+    of, and changing it means paying the model again for every object. These knobs only
+    change how the already-written summary is laid out for the embedder, which costs an
+    embedding call and nothing else. Keeping them apart is what makes widening the window
+    a cheap operation instead of a fleet-wide re-summarise.
+
+    Read at call time rather than at import, so a test or a run can set the environment
+    and have the gate agree with what `_embed_text` will actually do.
+    """
+    return _hash(str(EMBED_CHARS), str(EMBED_VOCAB_CHARS), str(EMBED_PATHS))
+
+
 def _iface_ground(obj) -> tuple[str, str, str]:
     """Prompt and content hash for one endpoint.
 
@@ -686,7 +701,8 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
     knowledge: KnowledgeStore = store
     semantic: SemanticStore = store
     model = embedder.model
-    generated = skipped = truncated = 0
+    generated = skipped = truncated = reembedded = 0
+    embed_version = _embed_version()
     say = progress or (lambda *a: None)
 
     # Load the embedding model before any summarising. It is loaded lazily on first use,
@@ -707,7 +723,8 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                 f"embedder returned {len(vectors)} vectors for {len(batch)} texts; "
                 f"model {model!r} may not support batching")
         for (obj, summary, chash, _v), vec in zip(batch, vectors):
-            semantic.upsert_enrichment(obj.id, kind, model, len(vec), summary, chash, vec)
+            semantic.upsert_enrichment(obj.id, kind, model, len(vec), summary, chash, vec,
+                                       embed_version)
         store.commit()
         n = len(batch)
         batch.clear()
@@ -719,6 +736,7 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
     kinds = sorted(kinds, key=lambda k: KINDS.index(k) if k in KINDS else len(KINDS))
     for kind in kinds:
         existing = semantic.enrichment_hashes(kind, model)
+        embedded_under = semantic.enrichment_embed_hashes(kind, model)
         objs = knowledge.list_objects(kind)
         # Narrowing to one service is what makes iterating on a prompt affordable: a change
         # to the wording alters every content hash, so without this each experiment costs a
@@ -727,6 +745,12 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
             objs = [o for o in objs if _owned_by(o, kind, only_slug)]
         todo = len(objs)
         batch: list = []            # (obj, summary, content_hash, vocab)
+        # Re-embeds are batched apart from summaries. They are produced inside the
+        # generator, which only runs when the consumer pulls from it, and a kind that is
+        # entirely re-embeds yields nothing at all to pull: sharing one list would hold
+        # every vector in memory until the end of the kind and then post them as a single
+        # embedding request, which is what BATCH exists to prevent.
+        reembed: list = []
 
         def ready(kind=kind, objs=objs, existing=existing, todo=todo, batch=batch):
             """(obj, prompt, hash, vocab, plan) for each object that still needs a summary.
@@ -735,11 +759,32 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
             service's prompt is built by reading its interfaces back out of the store, and
             the store is one connection.
             """
-            nonlocal skipped
+            nonlocal skipped, reembedded
             for n, obj in enumerate(objs, 1):
                 prompt, chash, vocab, plan = _ground(kind, obj, knowledge, semantic)
                 if existing.get(obj.id) == chash:
-                    skipped += 1
+                    # The summary still stands. The vector may not: the text handed to the
+                    # embedder is assembled from knobs the content hash does not cover, so
+                    # a window that has been widened leaves every stored vector built from
+                    # a narrower one. Re-embedding the summary already on disk fixes that
+                    # without asking the model for anything.
+                    if embedded_under.get(obj.id) == embed_version:
+                        skipped += 1
+                        say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
+                                       "pending": len(batch), "skipped": skipped,
+                                       "id": obj.id, "state": "unchanged"})
+                        continue
+                    stored = getattr(semantic, "summary_of", lambda _i: None)(obj.id)
+                    if stored:
+                        reembedded += 1
+                        say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
+                                       "pending": len(batch), "skipped": skipped,
+                                       "id": obj.id, "state": "re-embedding"})
+                        reembed.append((obj, stored, chash, vocab))
+                        if len(reembed) >= BATCH:
+                            flush(kind, reembed)
+                        continue
+
                     say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
                                    "pending": len(batch), "skipped": skipped,
                                    "id": obj.id, "state": "unchanged"})
@@ -799,12 +844,14 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                             if len(batch) >= BATCH:
                                 generated += flush(kind, batch)
             generated += flush(kind, batch)
+            flush(kind, reembed)
         except Exception:
             # Keep what has already been paid for. Each summary in the part-filled batch
             # cost an LLM call, and on a model that answers in seconds that is minutes of
             # work the next run would otherwise buy again.
             try:
                 generated += flush(kind, batch)
+                flush(kind, reembed)
             except Exception:       # noqa: BLE001 - the original failure is the useful one
                 pass
             raise
@@ -813,4 +860,5 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
     # budget is too small for this fleet's services, and silently trimming every answer
     # would hide exactly the thing worth knowing.
     return {"generated": generated, "skipped": skipped, "truncated": truncated,
+            "reembedded": reembedded,
             "model": model}
