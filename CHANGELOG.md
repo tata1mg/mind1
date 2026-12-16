@@ -46,6 +46,20 @@ that refusal is not retried.
 This buys repeatability rather than correctness. A wrong summary becomes reliably wrong,
 which is what makes it fixable. Temperature is not part of the content hash, so existing
 summaries keep the sampling they were written with until something else regenerates them.
+### A library's exported names are searchable
+
+The text a library's vector is built from was its name, its slug, its summary and its
+top-level module names. The classes and functions it exports were in the prompt and in the
+index but never in the vector, so a class named for exactly the capability someone searched
+for contributed nothing to the ranking, and whether the library won depended on whether its
+prose happened to use the asker's words.
+
+Exported names now ride along with the module names. `_embed_text` fits the pieces rather
+than concatenating and clipping, so this does not cost the module vocabulary its place.
+
+This changes the embedded text and not the summary, so on an index built before #73 it
+needs a `PROMPT_VERSION` bump to apply. With #73 it is picked up by a re-embed, which costs
+no LLM calls.
 
 ### An empty semantic search says which kind of empty it is
 

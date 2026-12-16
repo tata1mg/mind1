@@ -537,11 +537,18 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
                "nothing that is not supported "
                "by what you were given. Where the declared purpose and the observed "
                "surface disagree, follow the observed surface."]
-    # Module names are the vocabulary a summary will not fully contain, so they ride along
-    # in the embedded text the way endpoint paths do for a service.
+    # Module names and exported symbol names are the vocabulary a summary will not fully
+    # contain, so they ride along in the embedded text the way endpoint paths do for a
+    # service. The names matter on their own: a class called BaseAPIClient is the strongest
+    # evidence a library has for a question about HTTP clients, and until it was carried
+    # here it contributed nothing to the ranking however the prose happened to be worded.
+    #
+    # `_names` is what the content hash already reads, so the vocabulary and the hash
+    # cannot drift apart: a library that gains a public class re-summarises and re-embeds
+    # with the same list of names behind both decisions.
     return ("\n".join(prompt),
             _hash(*_version_of("library"), slug, *_names(exported), claims_hash),
-            " ".join(modules), None)
+            " ".join(modules + _names(exported)), None)
 
 
 def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic):
