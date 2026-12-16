@@ -44,7 +44,7 @@ _SYSTEM = {"interface": _IFACE_SYS, "service": _SVC_SYS, "library": _LIB_SYS}
 #: kind still on its first prompt hashes exactly as it did before versioning existed, so
 #: adding this mechanism did not by itself invalidate every stored summary. On one private
 #: fleet that distinction is about fifteen thousand LLM calls.
-PROMPT_VERSION = {"interface": "1", "service": "3", "library": "3"}
+PROMPT_VERSION = {"interface": "1", "service": "3", "library": "4"}
 
 
 def _version_of(kind: str) -> list[str]:
@@ -67,7 +67,12 @@ KINDS = ("interface", "service", "library")
 TOKENS = {
     "interface": int(os.environ.get("MIND1_SUMMARY_TOKENS_INTERFACE", "48")),
     "service": int(os.environ.get("MIND1_SUMMARY_TOKENS_SERVICE", "900")),
-    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "500")),
+    # 500 was not enough for a large library and the answer was cut off partway
+    # through, which does not show: a truncated answer is trimmed back to its last whole
+    # sentence, so the stored text ends cleanly and reads as a finished description. A
+    # library exporting a public outbound HTTP client had it summarised away entirely.
+    # Same shape as the service budget, which was raised from 350 for the same reason.
+    "library": int(os.environ.get("MIND1_SUMMARY_TOKENS_LIBRARY", "900")),
     "family": int(os.environ.get("MIND1_SUMMARY_TOKENS_FAMILY", "80")),
 }
 #: Hard cap on stored text, in characters, after generation. Roughly four characters per
