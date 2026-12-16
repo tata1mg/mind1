@@ -63,12 +63,30 @@ class SemanticStore(ABC):
     @abstractmethod
     def upsert_enrichment(self, object_id: str, object_type: str, model: str, dim: int,
                           summary: Optional[str], content_hash: str,
-                          vector: list[float]) -> None:
+                          vector: list[float], embed_hash: str = "") -> None:
         ...
 
     @abstractmethod
     def enrichment_hashes(self, object_type: str, model: str) -> dict[str, str]:
         """object_id -> content_hash, for gating (skip re-enriching unchanged objects)."""
+
+    def enrichment_embed_hashes(self, object_type: str, model: str) -> dict[str, str]:
+        """object_id -> embed_hash: which configuration each stored vector was built under.
+
+        Separate from the content hash because the two go stale for different reasons and
+        cost different amounts to fix. The content hash covers what a summary is made of,
+        and a change there needs the model again. This covers how the text handed to the
+        embedder is assembled, and a change there needs only the embedder, which is orders
+        of magnitude cheaper. Folding the two together would mean re-summarising a whole
+        fleet to widen an embedding window by a few hundred characters.
+
+        The default returns nothing, which reads as "unknown" for every object, so a
+        backend that does not override this re-embeds its whole corpus on every run. That
+        is correct and it is not free: it costs an embedding call per object each time, no
+        LLM calls, and it never settles. A backend that stores enrichments should store
+        this hash with them and return it here.
+        """
+        return {}
 
     def enrichment_count(self, object_type: str, model: str) -> int:
         """How many objects of this type are searchable.

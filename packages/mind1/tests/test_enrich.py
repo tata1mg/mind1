@@ -672,3 +672,106 @@ def test_enrichment_count_is_per_kind_and_model():
     assert s.enrichment_count("library", "fake-embed") == 2
     assert s.enrichment_count("interface", "fake-embed") == 0
     assert s.enrichment_count("library", "another-model") == 0
+
+
+
+def test_widening_the_window_re_embeds_without_paying_the_model_again(monkeypatch):
+    """The whole point of keeping the two hashes apart. Changing how the embedded text is
+    assembled must not cost an LLM call per object: on a real fleet that is tens of
+    thousands of them, to widen a window by a few hundred characters."""
+    import importlib
+
+    # The package exports the `enrich` function under the same name as the module,
+    # so `import mind1.enrich.enrich as E` binds the function, not the module.
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    s = _store_with_ifaces()
+    llm = FakeLLM()
+    r1 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r1["generated"] == 2
+    calls = llm.calls
+
+    monkeypatch.setattr(E, "EMBED_CHARS", E.EMBED_CHARS + 500)
+    r2 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r2["reembedded"] == 2
+    assert r2["generated"] == 0 and r2["skipped"] == 0
+    assert llm.calls == calls, "re-embedding must not call the model"
+
+
+def test_a_re_embed_leaves_the_summary_alone(monkeypatch):
+    """It reuses what is on disk, so the stored text must come back unchanged."""
+    import importlib
+
+    # The package exports the `enrich` function under the same name as the module,
+    # so `import mind1.enrich.enrich as E` binds the function, not the module.
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    s = _store_with_ifaces()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    before = s.summary_of("interface:shop:get-orders")
+
+    monkeypatch.setattr(E, "EMBED_CHARS", E.EMBED_CHARS + 500)
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    assert s.summary_of("interface:shop:get-orders") == before
+
+
+def test_a_re_embedded_object_is_gated_on_the_next_run(monkeypatch):
+    """Or every subsequent run re-embeds the whole fleet for nothing."""
+    import importlib
+
+    # The package exports the `enrich` function under the same name as the module,
+    # so `import mind1.enrich.enrich as E` binds the function, not the module.
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    s = _store_with_ifaces()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    monkeypatch.setattr(E, "EMBED_CHARS", E.EMBED_CHARS + 500)
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    r3 = enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    assert r3["skipped"] == 2 and r3["reembedded"] == 0
+
+
+def test_an_index_written_before_embed_hashes_existed_is_re_embedded_once():
+    """An existing index has the column added by migration with an empty default, which
+    reads as "built under an unknown configuration". Re-embedding once from the stored
+    summary is the cheap, correct answer; skipping would leave vectors nobody can explain."""
+    s = _store_with_ifaces()
+    enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    s._conn.execute("UPDATE enrichments SET embed_hash='';")
+    s.commit()
+    r = enrich(s, FakeLLM(), FakeEmbedder(), kinds=("interface",))
+    assert r["reembedded"] == 2 and r["generated"] == 0
+
+
+def test_the_embed_hash_column_is_added_to_an_existing_index(tmp_path):
+    """`CREATE TABLE IF NOT EXISTS` leaves an older table alone, so without the migration
+    an index built by a previous version cannot be opened at all."""
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.executescript("""
+        CREATE TABLE enrichments (
+            object_id TEXT NOT NULL, object_type TEXT NOT NULL, model TEXT NOT NULL,
+            dim INTEGER NOT NULL, summary TEXT, content_hash TEXT NOT NULL,
+            vector BLOB NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+            PRIMARY KEY (object_id, model));
+    """)
+    con.commit()
+    con.close()
+
+    s = SqliteStore(str(db))
+    cols = {r[1] for r in s._conn.execute("PRAGMA table_info(enrichments);")}
+    assert "embed_hash" in cols
+
+
+def test_the_embed_version_follows_the_knobs_that_change_the_embedded_text(monkeypatch):
+    import importlib
+
+    # The package exports the `enrich` function under the same name as the module,
+    # so `import mind1.enrich.enrich as E` binds the function, not the module.
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    before = E._embed_version()
+    monkeypatch.setattr(E, "EMBED_VOCAB_CHARS", E.EMBED_VOCAB_CHARS + 10)
+    assert E._embed_version() != before
