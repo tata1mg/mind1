@@ -860,3 +860,75 @@ def test_an_unparsable_temperature_says_what_to_do():
     P = importlib.import_module("mind1.enrich.providers")
     with pytest.raises(ValueError, match="empty"):
         P._optional("oops", float)
+def test_a_librarys_exported_names_are_searchable(tmp_path):
+    """The vector is built from the vocabulary, so a name that never reaches it cannot be
+    matched however exactly it answers the query. A library exporting `BaseAPIClient` is
+    the best answer in a fleet to a question about HTTP clients, and used to depend on
+    whether its summary happened to use the asker's words."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/api_clients/clients.py", "BaseAPIClient",
+                            kind="class"))
+    s.commit()
+    _, _, vocab, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert "BaseAPIClient" in vocab
+
+
+def test_exported_names_do_not_displace_the_module_vocabulary(tmp_path):
+    """Both ride along. Adding names must not cost the module names that were already
+    carrying a library's path vocabulary."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/api_clients/clients.py", "BaseAPIClient",
+                            kind="class"))
+    s.commit()
+    _, _, vocab, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert "api_clients" in vocab and "BaseAPIClient" in vocab
+
+
+def test_the_vocabulary_and_the_content_hash_read_the_same_names(tmp_path):
+    """Both come from `_names`, so a library that gains a public class re-summarises and
+    re-embeds with one list of names behind both decisions."""
+    from mind1.enrich.enrich import _lib_ground
+
+    s = SqliteStore(":memory:")
+    s.upsert_object(_lib("httplib", str(tmp_path)))
+    s.upsert_object(_symbol("httplib", "httplib/a.py", "First", kind="class"))
+    s.commit()
+    _, h1, v1, _plan = _lib_ground(s.get("library:httplib"), s)
+
+    s.upsert_object(_symbol("httplib", "httplib/b.py", "Second", kind="class"))
+    s.commit()
+    _, h2, v2, _plan = _lib_ground(s.get("library:httplib"), s)
+    assert h2 != h1
+    assert "Second" in v2 and "Second" not in v1
+
+def test_changing_only_the_vocabulary_re_embeds_without_calling_the_model(monkeypatch):
+    """The vocabulary is part of the embedded text, so a change to it has to reach the
+    index. Nothing else notices one. It is derived rather than written, so a library that
+    gains a public class alters no prompt and no summary, and the content hash does not
+    see it. Covering only the layout knobs here left both gates matching, the object
+    skipped, and the new name absent from the vector it was added for."""
+    import importlib
+
+    E = importlib.import_module("mind1.enrich.enrich")
+
+    s = _store_with_ifaces()
+    llm = FakeLLM()
+    r1 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r1["generated"] == 2
+    calls = llm.calls
+
+    original = E._iface_ground
+    monkeypatch.setattr(
+        E, "_iface_ground",
+        lambda obj: (lambda t: (t[0], t[1], t[2] + " extra_vocabulary"))(original(obj)))
+
+    r2 = enrich(s, llm, FakeEmbedder(), kinds=("interface",))
+    assert r2["reembedded"] == 2
+    assert r2["generated"] == 0 and r2["skipped"] == 0
+    assert llm.calls == calls, "a vocabulary change must not cost a summary"

@@ -130,7 +130,7 @@ def _hash(*parts: str) -> str:
     return hashlib.sha1("|".join(p or "" for p in parts).encode()).hexdigest()[:16]
 
 
-def _embed_version() -> str:
+def _embed_version(vocab: str = "") -> str:
     """Which configuration `_embed_text` would assemble under right now.
 
     Not part of the content hash on purpose. A content hash covers what a summary is made
@@ -141,8 +141,13 @@ def _embed_version() -> str:
 
     Read at call time rather than at import, so a test or a run can set the environment
     and have the gate agree with what `_embed_text` will actually do.
+
+    The vocabulary is an input because it is part of the text, not part of the layout. It
+    is derived rather than written, so a change to what rides along in it, the module names
+    or the exported symbol names, changes no summary and no content hash. Without it here
+    such a change is invisible to both gates and the index silently keeps the old vectors.
     """
-    return _hash(str(EMBED_CHARS), str(EMBED_VOCAB_CHARS), str(EMBED_PATHS))
+    return _hash(str(EMBED_CHARS), str(EMBED_VOCAB_CHARS), str(EMBED_PATHS), vocab)
 
 
 def _iface_ground(obj) -> tuple[str, str, str]:
@@ -537,11 +542,18 @@ def _lib_ground(obj, knowledge: KnowledgeStore) -> tuple[str, str, str]:
                "nothing that is not supported "
                "by what you were given. Where the declared purpose and the observed "
                "surface disagree, follow the observed surface."]
-    # Module names are the vocabulary a summary will not fully contain, so they ride along
-    # in the embedded text the way endpoint paths do for a service.
+    # Module names and exported symbol names are the vocabulary a summary will not fully
+    # contain, so they ride along in the embedded text the way endpoint paths do for a
+    # service. The names matter on their own: a class called BaseAPIClient is the strongest
+    # evidence a library has for a question about HTTP clients, and until it was carried
+    # here it contributed nothing to the ranking however the prose happened to be worded.
+    #
+    # `_names` is what the content hash already reads, so the vocabulary and the hash
+    # cannot drift apart: a library that gains a public class re-summarises and re-embeds
+    # with the same list of names behind both decisions.
     return ("\n".join(prompt),
             _hash(*_version_of("library"), slug, *_names(exported), claims_hash),
-            " ".join(modules), None)
+            " ".join(modules + _names(exported)), None)
 
 
 def _ground(kind: str, obj, knowledge: KnowledgeStore, semantic):
@@ -707,7 +719,6 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
     semantic: SemanticStore = store
     model = embedder.model
     generated = skipped = truncated = reembedded = 0
-    embed_version = _embed_version()
     say = progress or (lambda *a: None)
 
     # Load the embedding model before any summarising. It is loaded lazily on first use,
@@ -727,9 +738,9 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
             raise RuntimeError(
                 f"embedder returned {len(vectors)} vectors for {len(batch)} texts; "
                 f"model {model!r} may not support batching")
-        for (obj, summary, chash, _v), vec in zip(batch, vectors):
+        for (obj, summary, chash, vocab), vec in zip(batch, vectors):
             semantic.upsert_enrichment(obj.id, kind, model, len(vec), summary, chash, vec,
-                                       embed_version)
+                                       _embed_version(vocab))
         store.commit()
         n = len(batch)
         batch.clear()
@@ -773,7 +784,7 @@ def enrich(store, llm: LLMProvider, embedder: EmbeddingProvider, *,
                     # a window that has been widened leaves every stored vector built from
                     # a narrower one. Re-embedding the summary already on disk fixes that
                     # without asking the model for anything.
-                    if embedded_under.get(obj.id) == embed_version:
+                    if embedded_under.get(obj.id) == _embed_version(vocab):
                         skipped += 1
                         say("enrich", {"kind": kind, "i": n, "n": todo, "done": generated,
                                        "pending": len(batch), "skipped": skipped,
