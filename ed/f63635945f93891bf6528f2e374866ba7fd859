@@ -1,0 +1,32 @@
+CHANGELOG.md
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 3-18,124-131
+  s_d5ea2fae8a9c21::t_9c652f164f9471 132
+docs/deployment.md
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 98
+packages/mind1/mind1/__init__.py
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 2
+docs/pinning.md
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 119
+docs/index.md
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 44
+packages/mind1/pyproject.toml
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 7
+packages/mind1/README.md
+  s_d5ea2fae8a9c21::t_a4f718ee8be0d6 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "edf63635945f93891bf6528f2e374866ba7fd859",
+  "prompts": {},
+  "sessions": {
+    "s_d5ea2fae8a9c21": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cd3d904b-2d1f-4977-be3b-f119abb359a7",
+        "model": "claude-opus-5"
+      },
+      "human_author": "Prashant Mishra <prashant.mishra@1mg.com>"
+    }
+  }
+}
