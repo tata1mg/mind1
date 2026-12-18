@@ -216,3 +216,29 @@ def test_an_operator_can_still_pin_the_accepted_hosts():
     # stronger assertion anyway, since it also pins what is not there.
     assert s.allowed_origins == ["http://mind1.internal", "https://mind1.internal",
                                  "http://10.1.7.242", "https://10.1.7.242"]
+
+
+def test_serve_opens_the_index_read_only(tmp_path, monkeypatch):
+    """Both transports serve and neither writes, so the index is opened read-only either
+    way. It matters most on stdio: tool bodies run on a worker thread, and a writable
+    store holds the one connection SQLite refuses to lend to another thread.
+    """
+    pytest.importorskip("mcp")
+    import mind1.cli as cli
+    import mind1.server.app as app
+
+    db = tmp_path / "fleet.db"
+    _seed(db)
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def record(path, embedder=None, read_only=False):
+        seen["read_only"] = read_only
+        raise _Stop
+
+    monkeypatch.setattr(app, "build_context", record)
+    with pytest.raises(_Stop):
+        cli.main(["serve", "--db", str(db)])
+    assert seen["read_only"] is True

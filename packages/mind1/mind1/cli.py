@@ -592,13 +592,12 @@ def _cmd_serve(args) -> int:
         key = os.environ.get(args.api_key_env, "") if args.api_key_env else ""
         embedder = build_embeddings(args.embed_provider, args.embed_model, args.base_url, key)
 
-    # Refuse an index that is not there, rather than creating it. Only --http opens the
-    # store read-only, so without this check stdio would take a mistyped or
-    # wrongly-resolved --db as an instruction to create an empty database and then answer
-    # every question with zero services. An MCP client starts `mind1 serve` in a working
-    # directory of its own choosing, so a relative --db that was right in the shell is
-    # routinely wrong here, and a silent empty index reads as "mind1 found nothing"
-    # rather than as a setup mistake.
+    # Refuse an index that is not there, with a message that says what to do next. A
+    # read-only store already raises FileNotFoundError on a missing file, so this is about
+    # the message rather than about preventing an empty index. An MCP client starts
+    # `mind1 serve` in a working directory of its own choosing, so a relative --db that was
+    # right in the shell is routinely wrong here, and a bare traceback reads as "mind1 is
+    # broken" rather than as a setup mistake.
     db_path = Path(args.db).expanduser()
     if args.db != ":memory:" and not db_path.exists():
         print(f"mind1 serve: no index at {db_path}\n"
@@ -608,7 +607,14 @@ def _cmd_serve(args) -> int:
               file=sys.stderr)
         return 2
 
-    live = build_context(args.db, embedder=embedder, read_only=args.http)
+    # Neither transport writes to the index: a pin is a separate store, and only on HTTP.
+    # Opening it writable broke stdio outright. A writable store keeps one connection for
+    # the whole process, every tool body runs on a worker thread, and SQLite refuses a
+    # connection to the thread that did not create it, so every call failed with "SQLite
+    # objects created in a thread can only be used in that same thread". Read-only hands
+    # out a connection per thread. An in-memory index has no file to reopen read-only, and
+    # the store rejects that combination.
+    live = build_context(args.db, embedder=embedder, read_only=args.db != ":memory:")
     registry = ctx = None
     if args.http:
         # Only the HTTP server can route by URL, so stdio keeps the plain context it has
