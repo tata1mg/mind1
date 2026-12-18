@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Tool calls work over stdio
+
+`mind1 serve` over stdio started, advertised its ten tools, and then failed every call
+with "SQLite objects created in a thread can only be used in that same thread". Tool
+bodies run on a worker thread, and only `--http` opened the index read-only, so stdio
+held a writable store. A writable store keeps one connection for the whole process, and
+SQLite refuses it to any thread but the one that made it. CI exercises `--http` alone, so
+it stayed green while the documented default path answered nothing.
+
+Neither transport writes to the index, a pin being a separate store on the HTTP path, so
+both now open it read-only and get a connection per thread. An in-memory index stays
+writable: it has no file to reopen read-only. Two tests cover the halves this fell
+between, that serve opens the index read-only and that a read-only index answers from a
+worker thread.
+
 ### An embedding change takes effect
 
 `EMBED_CHARS`, `EMBED_VOCAB_CHARS` and `EMBED_PATHS` were silent no-ops. They decide what

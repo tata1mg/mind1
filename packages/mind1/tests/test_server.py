@@ -1,6 +1,8 @@
 """Server wiring: tools register against a fake MCP, and route to the service."""
 from __future__ import annotations
 
+import asyncio
+
 from mind1.server.app import build_context
 from mind1.server.tools import register_all
 
@@ -106,3 +108,43 @@ def test_get_service_graph_returns_whole_mesh_in_one_call():
     assert byid["service:orders"]["depended_on_by_count"] == 2
     assert byid["service:web"]["depends_on_count"] == 1
     assert m.tools["get_service_graph"]("corroborated")["edge_count"] == 0
+
+
+class _AsyncMCP:
+    """Collects the registered tools as they are, wrapper included.
+
+    `_FakeMCP` unwraps, which is what most of these tests want. This one keeps the
+    offloading wrapper, so awaiting a tool really crosses onto a worker thread.
+    """
+
+    def __init__(self):
+        self.tools = {}
+
+    def tool(self):
+        def deco(fn):
+            self.tools[fn.__name__] = fn
+            return fn
+        return deco
+
+
+def test_a_served_index_answers_from_a_worker_thread(tmp_path):
+    """Every tool body is offloaded to a worker thread, so a served index has to hand out
+    a connection per thread. A writable store keeps one connection for the whole process,
+    and SQLite rejects it from any other thread, so `mind1 serve` over stdio failed every
+    tool call with "SQLite objects created in a thread can only be used in that same
+    thread" while it opened the index writable.
+    """
+    from mind1.store.models import KnowledgeObject
+    from mind1.store.sqlite import SqliteStore
+
+    db = tmp_path / "fleet.db"
+    st = SqliteStore(str(db))
+    st.upsert_object(KnowledgeObject("service", "orders", "orders", None, "unknown",
+                                     "static", "index", None, None, {}))
+    st.commit()
+    st.close()
+
+    ctx = build_context(str(db), read_only=True)
+    m = _AsyncMCP()
+    register_all(m, ctx)
+    assert asyncio.run(m.tools["list_services"]())["services"][0]["name"] == "orders"
