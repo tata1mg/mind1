@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+### A fresh install indexes again
+
+`tree-sitter-language-pack` was unbounded and upstream moved twice. From 1.24 the grammars
+are fetched from a GitHub release on first parse rather than shipped in the wheel, so
+indexing needs network access. 2.0 is a different library reusing the name: it has no
+`get_parser`, so every adapter imports it, finds nothing to call, and extracts zero
+interfaces without raising.
+
+Installing 0.5.0 on Python 3.11 or later resolved to one of those and built an empty index
+while reporting success. Only 3.10 escaped, because 1.24 dropped it and pip resolved back
+to a working version.
+
+The pin is `<1.24`. `tree-sitter` itself is fine at 0.27 and stays unbounded. Reindex if
+you installed 0.5.0 on 3.11 or later: that index is empty, not merely stale.
 
 ### Tool calls work over stdio
 
@@ -105,6 +120,15 @@ works for any backend; the SQLite store counts in SQL instead of materialising e
 no vectors for it; the difference is that the server now says so instead of answering every
 query with a confident empty result.
 
+
+### Upgrading
+
+Reindex if you installed 0.5.0 on Python 3.11 or later. That build extracted nothing, so
+the index it wrote is empty rather than out of date.
+
+An existing index gains the `embed_hash` column by migration on first open and re-embeds
+once, which costs no LLM calls. `PROMPT_VERSION["library"]` moved, so library summaries are
+regenerated, and that does cost one call per library.
 
 ## 0.5.0
 
